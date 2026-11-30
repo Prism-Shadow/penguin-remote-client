@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light-mode tokens from the Penguin UI 0.2.16 Frost theme used by Penguin Go. -->
+    <color name="penguin_canvas">#FAFAFA</color>
+    <color name="penguin_surface">#FFFFFF</color>
+    <color name="penguin_foreground">#232527</color>
+    <color name="penguin_muted">#686C71</color>
+    <color name="penguin_accent">@color/penguin_foreground</color>
+    <color name="penguin_accent_foreground">#FFFFFF</color>
+    <color name="penguin_line_emphasis">#D0D3D6</color>
+    <color name="penguin_danger_foreground">#C72D06</color>
+    <color name="penguin_danger_surface">#FCEBE8</color>
+    <color name="penguin_accent_feedback">#24FFFFFF</color>
+    <color name="penguin_control_feedback">#14232527</color>
+    <color name="penguin_danger_feedback">#19C72D06</color>
+
+    <dimen name="penguin_title">36sp</dimen>
+    <dimen name="penguin_section_title">28sp</dimen>
+    <dimen name="penguin_body">15sp</dimen>
+    <dimen name="penguin_body_line_height">23sp</dimen>
+    <dimen name="penguin_small">13sp</dimen>
+
+    <!-- Frost's 0.28rem spacing unit and control shapes, mapped to dp. -->
+    <dimen name="penguin_space_2">9dp</dimen>
+    <dimen name="penguin_space_3">13.5dp</dimen>
+    <dimen name="penguin_space_4">18dp</dimen>
+    <dimen name="penguin_space_5">22.5dp</dimen>
+    <dimen name="penguin_space_6">27dp</dimen>
+    <dimen name="penguin_notice_radius">12dp</dimen>
+    <dimen name="penguin_control_radius">999dp</dimen>
+    <dimen name="penguin_line_width">1dp</dimen>
+    <dimen name="penguin_control_min_height">48dp</dimen>
+    <dimen name="penguin_panel_max_width">420dp</dimen>
+</resources>
