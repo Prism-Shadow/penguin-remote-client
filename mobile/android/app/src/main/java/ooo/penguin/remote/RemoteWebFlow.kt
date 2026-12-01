@@ -35,6 +35,18 @@ internal object RemoteWebFlow {
 
     fun sameOrigin(url: Uri, target: Uri) = httpsHost(url)?.let { it == httpsHost(target) } == true
 
+    fun isBrowserLink(url: Uri): Boolean {
+        val parsed = try {
+            URI(url.toString())
+        } catch (_: java.net.URISyntaxException) {
+            return false
+        }
+        val host = parsed.host?.lowercase()?.trimEnd('.') ?: return false
+        return parsed.scheme in setOf("https", "http") && parsed.rawUserInfo == null &&
+            host != "localhost" && !host.endsWith(".localhost") && !host.startsWith("127.") &&
+            host != "[::1]" && host != "0.0.0.0"
+    }
+
     fun tunnelUrl(body: String): Uri? {
         val devices = JSONObject(body).getJSONArray("devices")
         var firstSlot = Int.MAX_VALUE

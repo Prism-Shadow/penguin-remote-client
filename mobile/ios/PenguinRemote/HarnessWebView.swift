@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 struct HarnessWebView: UIViewRepresentable {
@@ -10,7 +11,7 @@ struct HarnessWebView: UIViewRepresentable {
 }
 
 @MainActor
-final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
+final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     enum Screen {
         case loading
         case signIn(String?)
@@ -29,15 +30,19 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     let webView: WKWebView
+    private let focusZoom: HarnessFocusZoom
     @Published private(set) var screen: Screen = .signIn(nil)
     @Published var loginNotice = false
 
     private var destination: Destination = .idle
     private var pendingNavigation: WKNavigation?
     private var loginPageTimeout: Task<Void, Never>?
+    private var popup: WKWebView?
+    private var popupTimeout: Task<Void, Never>?
     private var gatewaySigningIn = false
     private var didOpenHarness = false
     private var started = false
+    private static let loginPageTimeoutSeconds: TimeInterval = 60
     private static let connectionBridge = "PenguinRemoteConnection"
     private lazy var connectionMenuScript: String? = {
         #if SWIFT_PACKAGE
@@ -52,14 +57,22 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
     override init() {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        self.webView = webView
+        focusZoom = HarnessFocusZoom(scrollView: webView.scrollView)
         super.init()
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.underPageBackgroundColor = .systemBackground
         webView.configuration.userContentController.add(
-            ConnectionMessageHandler { [weak self] message in self?.receiveConnectionMessage(message) },
+            BrowserMessageHandler { [weak self] message in self?.receiveConnectionMessage(message) },
             contentWorld: .defaultClient,
             name: Self.connectionBridge
+        )
+        webView.configuration.userContentController.add(
+            BrowserMessageHandler { [weak self] message in self?.receiveFocusMessage(message) },
+            contentWorld: .defaultClient,
+            name: HarnessFocusZoom.bridge
         )
     }
 
@@ -86,7 +99,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func signIn() {
-        load(RemoteWebFlow.loginURL, destination: .signIn)
+        load(RemoteWebFlow.loginURL, destination: .signIn, timeoutInterval: Self.loginPageTimeoutSeconds)
         waitForLoginPage()
     }
 
@@ -97,6 +110,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
 
     func openConnectionOptions() {
         guard case .harness = screen else { return }
+        focusZoom.reset()
         screen = .connectionOptions
     }
 
@@ -124,6 +138,17 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
         openConnectionOptions()
     }
 
+    private func receiveFocusMessage(_ message: WKScriptMessage) {
+        guard message.webView === webView, message.frameInfo.isMainFrame,
+              let target = activeHarness, let source = message.frameInfo.request.url,
+              RemoteWebFlow.isSameOrigin(source, as: target) else { return }
+        if let scale = message.body as? NSNumber {
+            focusZoom.beginEditing(scale: CGFloat(truncating: scale))
+        } else if (message.body as? String) == "blur" {
+            focusZoom.endEditing()
+        }
+    }
+
     func signOut() {
         unloadPage()
         screen = .loading
@@ -137,6 +162,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
 
     private func stop() {
         stopWaitingForLoginPage()
+        closePopup()
+        focusZoom.reset()
         destination = .idle
         pendingNavigation = nil
         gatewaySigningIn = false
@@ -148,12 +175,12 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
         webView.load(URLRequest(url: URL(string: "about:blank")!))
     }
 
-    private func load(_ url: URL, destination: Destination) {
+    private func load(_ url: URL, destination: Destination, timeoutInterval: TimeInterval = 20) {
         stop()
         self.destination = destination
         didOpenHarness = false
         screen = .loading
-        pendingNavigation = webView.load(URLRequest(url: url, timeoutInterval: 20))
+        pendingNavigation = webView.load(URLRequest(url: url, timeoutInterval: timeoutInterval))
     }
 
     private func waitForLoginPage() {
@@ -161,7 +188,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
         screen = .openingLogin
         loginPageTimeout = Task { [weak self] in
             do {
-                try await Task.sleep(for: .seconds(20))
+                try await Task.sleep(for: .seconds(Self.loginPageTimeoutSeconds))
             } catch {
                 return
             }
@@ -206,7 +233,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
             switch status {
             case 200:
                 guard let body = response["body"] as? String,
-                      let tunnel = try RemoteWebFlow.tunnelURL(from: Data(body.utf8)) else {
+                      let data = (body as NSString).data(using: String.Encoding.utf8.rawValue),
+                      let tunnel = try RemoteWebFlow.tunnelURL(from: data) else {
                     return showOffline()
                 }
                 load(tunnel, destination: .harness(tunnel))
@@ -225,6 +253,32 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if webView !== self.webView {
+            if action.request.url?.absoluteString == "about:blank" {
+                decisionHandler(.allow)
+            } else {
+                decisionHandler(.cancel)
+                if webView === popup {
+                    closePopup()
+                    routeHarnessWindow(action.request)
+                }
+            }
+            return
+        }
+        if let target = activeHarness, action.sourceFrame.isMainFrame, let url = action.request.url {
+            if action.targetFrame == nil {
+                // WKUIDelegate handles new windows, including the blank placeholder for authorization.
+                decisionHandler(.allow)
+                return
+            }
+            if action.targetFrame?.isMainFrame == true, action.navigationType == .linkActivated,
+               action.request.httpMethod == "GET", !RemoteWebFlow.isSameOrigin(url, as: target),
+               !RemoteWebFlow.isGatewayLogin(url, for: target), RemoteWebFlow.isBrowserLink(url) {
+                decisionHandler(.cancel)
+                UIApplication.shared.open(url)
+                return
+            }
+        }
         let policy = navigationPolicy(for: action)
         if policy == .allow, action.targetFrame == nil {
             decisionHandler(.cancel)
@@ -232,6 +286,61 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
         } else {
             decisionHandler(policy)
         }
+    }
+
+    private var activeHarness: URL? {
+        guard case .harness = screen, case .harness(let target) = destination, !gatewaySigningIn,
+              let page = webView.url, RemoteWebFlow.isSameOrigin(page, as: target) else { return nil }
+        return target
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard webView === self.webView, activeHarness != nil, action.sourceFrame.isMainFrame,
+              let url = action.request.url else { return nil }
+        if url.absoluteString != "about:blank" && !url.absoluteString.isEmpty {
+            routeHarnessWindow(action.request)
+            return nil
+        }
+
+        // The opener gets a window immediately, then sets its URL after the server creates the authorization.
+        closePopup()
+        let child = WKWebView(frame: .zero, configuration: configuration)
+        child.navigationDelegate = self
+        child.uiDelegate = self
+        popup = child
+        popupTimeout = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                return
+            }
+            self?.closePopup()
+        }
+        return child
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if webView === popup { closePopup() }
+    }
+
+    private func routeHarnessWindow(_ request: URLRequest) {
+        guard let target = activeHarness, request.httpMethod == "GET", let url = request.url else { return }
+        if RemoteWebFlow.isSameOrigin(url, as: target) || RemoteWebFlow.isGatewayLogin(url, for: target) {
+            pendingNavigation = webView.load(request)
+        } else if RemoteWebFlow.isBrowserLink(url) {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    private func closePopup() {
+        popupTimeout?.cancel()
+        popupTimeout = nil
+        let child = popup
+        popup = nil
+        child?.navigationDelegate = nil
+        child?.uiDelegate = nil
+        child?.stopLoading()
     }
 
     private func navigationPolicy(for action: WKNavigationAction) -> WKNavigationActionPolicy {
@@ -281,7 +390,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        decisionHandler(responsePolicy(for: response))
+        decisionHandler(webView === self.webView ? responsePolicy(for: response) : .cancel)
     }
 
     private func responsePolicy(for response: WKNavigationResponse) -> WKNavigationResponsePolicy {
@@ -310,11 +419,26 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
         }
     }
 
+    @discardableResult
+    private func showTrustedLoginPage(_ url: URL) -> Bool {
+        guard canShowLogin, !RemoteWebFlow.isGo(url), RemoteWebFlow.isTrustedLoginPage(url) else { return false }
+        if case .webLogin = screen { return true }
+        stopWaitingForLoginPage()
+        screen = .webLogin
+        return true
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        focusZoom.reset()
+        if let url = webView.url {
+            showTrustedLoginPage(url)
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard let url = webView.url, let navigation else { return }
-        if canShowLogin && !RemoteWebFlow.isGo(url) && RemoteWebFlow.isTrustedLoginPage(url) {
-            stopWaitingForLoginPage()
-            screen = .webLogin
+        guard webView === self.webView, let url = webView.url, let navigation else { return }
+        if showTrustedLoginPage(url) {
             return
         }
         switch destination {
@@ -336,6 +460,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
                 }
                 if case .connectionOptions = screen { return }
                 screen = .harness
+                webView.evaluateJavaScript(HarnessFocusZoom.script, in: nil, in: .defaultClient, completionHandler: nil)
             }
         case .idle:
             break
@@ -343,14 +468,16 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        handleNavigationError(error)
+        if webView === self.webView { handleNavigationError(error) }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        handleNavigationError(error)
+        if webView === self.webView { handleNavigationError(error) }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView === popup { closePopup() }
+        guard webView === self.webView else { return }
         if case .idle = destination { return }
         if canShowLogin { showLoginFailure() } else { showConnectionFailure() }
     }
@@ -388,7 +515,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate {
 }
 
 @MainActor
-private final class ConnectionMessageHandler: NSObject, WKScriptMessageHandler {
+private final class BrowserMessageHandler: NSObject, WKScriptMessageHandler {
     private let receive: (WKScriptMessage) -> Void
 
     init(receive: @escaping (WKScriptMessage) -> Void) {
@@ -397,5 +524,99 @@ private final class ConnectionMessageHandler: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         receive(message)
+    }
+}
+
+@MainActor
+private final class HarnessFocusZoom: NSObject {
+    static let bridge = "PenguinRemoteFocus"
+    static let script = """
+    (() => {
+        if (globalThis.penguinRemoteFocusTracking) return;
+        const bridge = window.webkit?.messageHandlers?.PenguinRemoteFocus;
+        if (!bridge || !window.visualViewport) return;
+        globalThis.penguinRemoteFocusTracking = true;
+        const textInputTypes = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number']);
+        let field = null;
+        const removal = new MutationObserver(() => {
+            // Dismissing a dialog may remove its search field without dispatching focusout.
+            if (field && !field.isConnected) syncFocus();
+        });
+        function syncFocus() {
+            const next = document.activeElement;
+            const editable = next?.isContentEditable ||
+                (next instanceof HTMLTextAreaElement && !next.readOnly) ||
+                (next instanceof HTMLInputElement && !next.readOnly && textInputTypes.has(next.type));
+            if (editable) {
+                if (!field) {
+                    bridge.postMessage(window.visualViewport.scale);
+                    removal.observe(document.documentElement, { childList: true, subtree: true });
+                }
+                field = next;
+            } else if (field) {
+                field = null;
+                removal.disconnect();
+                bridge.postMessage('blur');
+            }
+        }
+        document.addEventListener('focusin', syncFocus, true);
+        document.addEventListener('focusout', () => setTimeout(syncFocus, 0), true);
+        syncFocus();
+    })();
+    """
+
+    private weak var scrollView: UIScrollView?
+    private var baseline: CGFloat?
+    private var restore: Task<Void, Never>?
+
+    init(scrollView: UIScrollView) {
+        self.scrollView = scrollView
+        super.init()
+        scrollView.pinchGestureRecognizer?.addTarget(self, action: #selector(didPinch(_:)))
+    }
+
+    func beginEditing(scale: CGFloat) {
+        reset()
+        guard scale.isFinite, scale > 0, let scrollView, !scrollView.isZooming else { return }
+        baseline = scale
+    }
+
+    func endEditing() {
+        guard let baseline else { return }
+        self.baseline = nil
+        restore = Task { [weak self] in
+            do {
+                // Let the keyboard transition and WebKit's focus animation settle.
+                try await Task.sleep(for: .milliseconds(400))
+                guard let scrollView = self?.scrollView, scrollView.window != nil else { return }
+                for _ in 0..<5 {
+                    if !Self.isZoomSettling(scrollView) { break }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                try Task.checkCancellation()
+                guard !scrollView.isZooming, !Self.isZoomSettling(scrollView) else { return }
+                let target = min(max(baseline, scrollView.minimumZoomScale), scrollView.maximumZoomScale)
+                if scrollView.zoomScale > target + 0.01 {
+                    scrollView.setZoomScale(target, animated: true)
+                }
+            } catch {
+                return
+            }
+        }
+    }
+
+    func reset() {
+        baseline = nil
+        restore?.cancel()
+        restore = nil
+    }
+
+    private static func isZoomSettling(_ scrollView: UIScrollView) -> Bool {
+        if #available(iOS 17.4, *), scrollView.isZoomAnimating { return true }
+        return scrollView.isZoomBouncing
+    }
+
+    @objc private func didPinch(_ gesture: UIPinchGestureRecognizer) {
+        if gesture.state == .began || gesture.state == .changed { reset() }
     }
 }

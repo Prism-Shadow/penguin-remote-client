@@ -49,6 +49,14 @@ enum RemoteWebFlow {
         isHTTPS(url) && url.host?.lowercased() == target.host?.lowercased()
     }
 
+    static func isBrowserLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+              !host.isEmpty, url.user == nil, url.password == nil else { return false }
+        return host != "localhost" && !host.hasSuffix(".localhost") && !host.hasPrefix("127.")
+            && host != "[::1]" && host != "::1" && host != "0.0.0.0"
+    }
+
     private static func isHTTPS(_ url: URL) -> Bool {
         url.scheme == "https" && url.host != nil && url.user == nil && url.password == nil
             && (url.port == nil || url.port == 443)

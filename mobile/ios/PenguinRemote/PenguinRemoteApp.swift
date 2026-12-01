@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct PenguinRemoteApp: App {
@@ -17,6 +18,14 @@ private struct RemoteHome: View {
     @ScaledMetric(relativeTo: .title) private var sectionTitleSize = 28.0
     @ScaledMetric(relativeTo: .body) private var bodySize = 15.0
     private var colors: FrostPalette { colorScheme == .dark ? .dark : .light }
+
+    private static let remoteMark: Image = {
+        if let path = Bundle.main.path(forResource: "PenguinRemoteMark", ofType: "png"),
+           let image = UIImage(contentsOfFile: path) {
+            return Image(uiImage: image)
+        }
+        return Image("PenguinRemoteMark")
+    }()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,6 +48,7 @@ private struct RemoteHome: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .ignoresSafeArea(.container, edges: ignoredContainerEdges)
         .background(colors.canvas.ignoresSafeArea())
         .tint(colors.accent)
         .onAppear { browser.start() }
@@ -47,6 +57,11 @@ private struct RemoteHome: View {
         } message: {
             Text("请使用 Penguin Go 登录页支持的手机号、邮箱或密码登录。")
         }
+    }
+
+    private var ignoredContainerEdges: Edge.Set {
+        if case .harness = browser.screen { return .bottom }
+        return []
     }
 
     private var showsLoginHeader: Bool {
@@ -83,7 +98,7 @@ private struct RemoteHome: View {
             progress("正在打开登录")
         case .signIn(let message):
             nativePage {
-                Image("PenguinRemoteMark")
+                Self.remoteMark
                     .resizable()
                     .scaledToFit()
                     .frame(width: 64, height: 64)
