@@ -344,6 +344,20 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         }
     }
 
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+        guard webView === self.webView, type == .microphone, frame.isMainFrame,
+              let target = activeHarness, let source = frame.request.url,
+              RemoteWebFlow.isSameOrigin(source, as: target), origin.protocol == "https",
+              origin.host.lowercased() == target.host?.lowercased(),
+              origin.port == 0 || origin.port == 443 else {
+            decisionHandler(.deny)
+            return
+        }
+        decisionHandler(.prompt)
+    }
+
     private var activeHarness: URL? {
         guard case .harness = screen, case .harness(let target) = destination, !gatewaySigningIn,
               let page = webView.url, RemoteWebFlow.isSameOrigin(page, as: target) else { return nil }
