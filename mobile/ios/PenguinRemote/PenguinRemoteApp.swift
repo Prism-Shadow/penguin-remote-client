@@ -69,6 +69,9 @@ private struct RemoteHome: View {
         } message: {
             Text("请使用 Penguin Go 登录页支持的手机号、邮箱或密码登录。")
         }
+        .alert("无法下载或保存文件，请重试。", isPresented: $browser.downloadFailed) {
+            Button("好") {}
+        }
     }
 
     private var ignoredContainerEdges: Edge.Set {

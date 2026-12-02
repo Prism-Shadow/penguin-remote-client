@@ -56,6 +56,11 @@ class MainActivity : Activity() {
     }
     private val completionNotifications by lazy { CompletionNotifications(this) }
     private var notificationScriptHandler: ScriptHandler? = null
+    private val downloadScript by lazy {
+        assets.open("harness-download.js").bufferedReader().use { it.readText() }
+    }
+    private val downloads = HarnessDownload(this)
+    private var downloadScriptHandler: ScriptHandler? = null
     private val preferences by lazy { getSharedPreferences("remote", MODE_PRIVATE) }
     private var destination: Destination = Destination.Idle
     private var mainPage: Uri? = null
@@ -211,6 +216,7 @@ class MainActivity : Activity() {
                 if (view !== webView) return
                 finishFileChooser(null)
                 completionNotifications.cancelPermissionReply()
+                downloads.cancelTransfer()
                 if (url == "about:blank" && destination != Destination.Idle) return
                 if (!acceptMainNavigation(Uri.parse(url))) view.stopLoading()
             }
@@ -294,6 +300,10 @@ class MainActivity : Activity() {
     @Deprecated("Receives the platform document picker's result.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == HarnessDownload.REQUEST_CODE) {
+            downloads.complete(resultCode, data?.data)
+            return
+        }
         if (requestCode != fileSelection?.requestCode) return
         if (resultCode != RESULT_OK || data == null || activeHarness() == null) {
             finishFileChooser(null)
@@ -353,6 +363,8 @@ class MainActivity : Activity() {
         selectFilesAgain = selectFilesAgain || fileSelection != null
         fileSelection = null
         notificationScriptHandler = null
+        downloads.cancelTransfer()
+        downloadScriptHandler = null
         resetNavigation()
 
         val oldPopup = popup
@@ -404,8 +416,21 @@ class MainActivity : Activity() {
                 message.data?.let { completionNotifications.receive(it, harness.target, active, reply::postMessage) }
             }
         }
+        WebViewCompat.addWebMessageListener(webView, HarnessDownload.BRIDGE, setOf(origin)) {
+            view, message, sourceOrigin, isMainFrame, reply ->
+            val page = view.url?.let(Uri::parse)
+            val data = if (message.type == WebMessageCompat.TYPE_STRING) message.data else null
+            if (view === webView && isMainFrame && activeHarness() == harness && page != null && data != null &&
+                RemoteWebFlow.sameOrigin(sourceOrigin, harness.target) && RemoteWebFlow.sameOrigin(page, harness.target)
+            ) {
+                reply.postMessage(downloads.receive(data))
+            } else {
+                reply.postMessage("error")
+            }
+        }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             notificationScriptHandler = WebViewCompat.addDocumentStartJavaScript(webView, notificationScript, setOf(origin))
+            downloadScriptHandler = WebViewCompat.addDocumentStartJavaScript(webView, downloadScript, setOf(origin))
         }
         WebViewCompat.addWebMessageListener(webView, CONNECTION_BRIDGE, setOf(origin)) {
             view, message, sourceOrigin, isMainFrame, _ ->
@@ -439,12 +464,16 @@ class MainActivity : Activity() {
     private fun stop() {
         closePopup()
         finishFileChooser(null)
+        downloads.cancelTransfer()
         webView.settings.setSupportMultipleWindows(false)
         if (destination is Destination.Harness) {
             WebViewCompat.removeWebMessageListener(webView, CONNECTION_BRIDGE)
             WebViewCompat.removeWebMessageListener(webView, CompletionNotifications.BRIDGE)
             notificationScriptHandler?.remove()
             notificationScriptHandler = null
+            WebViewCompat.removeWebMessageListener(webView, HarnessDownload.BRIDGE)
+            downloadScriptHandler?.remove()
+            downloadScriptHandler = null
         }
         resetNavigation()
         webView.stopLoading()
@@ -536,6 +565,7 @@ class MainActivity : Activity() {
                     screen.showHarness()
                     webView.evaluateJavascript(connectionMenuScript, null)
                     if (notificationScriptHandler == null) webView.evaluateJavascript(notificationScript, null)
+                    if (downloadScriptHandler == null) webView.evaluateJavascript(downloadScript, null)
                 }
                 if (selectFilesAgain) {
                     selectFilesAgain = false
@@ -610,6 +640,7 @@ class MainActivity : Activity() {
         completionNotifications.signOut()
         resumePage = null
         selectFilesAgain = false
+        downloads.reset()
         unload()
         screen.progress(false) {}
         preferences.edit().remove(SESSION_HINT).apply()
@@ -653,6 +684,7 @@ class MainActivity : Activity() {
 
     private fun showConnectionOptions() {
         showingConnectionOptions = true
+        downloads.cancelTransfer()
         updateSystemBack()
         screen.connectionOptions(
             resume = {
@@ -673,6 +705,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        downloads.reset()
         stop()
         destroyBrowser(webView)
         super.onDestroy()
