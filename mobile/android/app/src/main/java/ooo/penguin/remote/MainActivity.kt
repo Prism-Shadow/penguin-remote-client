@@ -15,6 +15,7 @@ import android.os.Process
 import android.widget.Toast
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebChromeClient.FileChooserParams
@@ -40,6 +41,8 @@ class MainActivity : Activity() {
         data class Harness(val target: Uri) : Destination
     }
 
+    private data class FileSelection(val requestCode: Int, val callback: ValueCallback<Array<Uri>>)
+
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var webView: WebView
     private lateinit var screen: RemoteScreen
@@ -49,6 +52,8 @@ class MainActivity : Activity() {
     private val preferences by lazy { getSharedPreferences("remote", MODE_PRIVATE) }
     private var destination: Destination = Destination.Idle
     private var mainPage: Uri? = null
+    private var lastHarnessPage: Uri? = null
+    private var resumePage: Uri? = null
     private var gatewaySigningIn = false
     private var harnessOpened = false
     private var showingConnectionOptions = false
@@ -57,24 +62,40 @@ class MainActivity : Activity() {
     private var deviceProbe: String? = null
     private var popup: WebView? = null
     private val popupTimeout = Runnable { closePopup() }
-    private var fileChooser: ValueCallback<Array<Uri>>? = null
-    private var fileChooserOpen = false
+    private var fileSelection: FileSelection? = null
+    private var nextFileRequest = 1
+    private var selectFilesAgain = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        webView = WebView(this)
-        screen = RemoteScreen(this, webView)
-        configureWebView()
+        resumePage = savedInstanceState?.getString(STATE_HARNESS_PAGE)?.let(Uri::parse)
+        selectFilesAgain = savedInstanceState?.getBoolean(STATE_SELECT_FILES_AGAIN) == true
+        nextFileRequest = savedInstanceState?.getInt(STATE_NEXT_FILE_REQUEST, 1) ?: 1
+        createBrowser()
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             showUnavailable(R.string.connection_failed, R.string.webview_update)
             return
         }
+        if (preferences.getBoolean(SESSION_HINT, false)) connect() else showSignIn()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_HARNESS_PAGE, (lastHarnessPage ?: resumePage)?.toString())
+        outState.putBoolean(STATE_SELECT_FILES_AGAIN, selectFilesAgain || fileSelection != null)
+        outState.putInt(STATE_NEXT_FILE_REQUEST, nextFileRequest)
+    }
+
+    private fun createBrowser() {
+        webView = WebView(this)
+        screen = RemoteScreen(this, webView)
+        configureWebView()
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         WebViewCompat.addWebMessageListener(
             webView, RemoteWebFlow.LOGIN_BRIDGE, setOf(RemoteWebFlow.GO_ORIGIN)
-        ) { _, message, origin, isMainFrame, _ ->
-            if (isMainFrame && RemoteWebFlow.isGo(origin)) receiveDevices(message.data)
+        ) { source, message, origin, isMainFrame, _ ->
+            if (source === webView && isMainFrame && RemoteWebFlow.isGo(origin)) receiveDevices(message.data)
         }
-        if (preferences.getBoolean(SESSION_HINT, false)) connect() else showSignIn()
     }
 
     private fun configureWebView() {
@@ -110,6 +131,16 @@ class MainActivity : Activity() {
                     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                         handlePopupNavigation(view, Uri.parse(url), null)
                     }
+
+                    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                        if (popup === view) {
+                            closePopup()
+                            if (activeHarness() != null) {
+                                Toast.makeText(this@MainActivity, R.string.browser_window_closed, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        return true
+                    }
                 }
                 child.webChromeClient = object : WebChromeClient() {
                     override fun onCloseWindow(window: WebView) {
@@ -124,7 +155,13 @@ class MainActivity : Activity() {
             }
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (view === webView) recoverBrowser(view)
+                return true
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (view !== webView) return true
                 if (!request.isForMainFrame) return false
                 if (acceptMainNavigation(request.url)) return false
                 if (request.hasGesture() && !request.isRedirect && request.method == "GET" && activeHarness() != null) {
@@ -134,6 +171,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                if (view !== webView) return
                 finishFileChooser(null)
                 if (url == "about:blank" && destination != Destination.Idle) return
                 if (!acceptMainNavigation(Uri.parse(url))) view.stopLoading()
@@ -141,28 +179,49 @@ class MainActivity : Activity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 val uri = Uri.parse(url)
-                if (uri == mainPage && url == view.url) finishMainNavigation(uri)
+                if (view === webView && uri == mainPage && url == view.url) finishMainNavigation(uri)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                val target = destination as? Destination.Harness ?: return
+                val page = Uri.parse(url)
+                if (view === webView && RemoteWebFlow.sameOrigin(page, target.target)) lastHarnessPage = page
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame && request.url == mainPage) showNavigationFailure()
+                if (isCurrentMainRequest(view, request)) showNavigationFailure()
             }
 
             override fun onReceivedHttpError(
                 view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse
             ) {
-                if (request.isForMainFrame && request.url == mainPage && (!harnessOpened || isLogin())) {
-                    showNavigationFailure()
-                }
+                if (!isCurrentMainRequest(view, request) || (harnessOpened && !isLogin())) return
+                if (!fallBackFromMissingPage(request.url, errorResponse.statusCode)) showNavigationFailure()
             }
         }
     }
+
+    private fun isCurrentMainRequest(view: WebView, request: WebResourceRequest): Boolean =
+        view === webView && request.isForMainFrame && request.url.withoutFragment() == mainPage?.withoutFragment()
+
+    private fun fallBackFromMissingPage(url: Uri, status: Int): Boolean {
+        if (status != 404 && status != 410) return false
+        val tunnel = (destination as? Destination.Harness)?.target ?: return false
+        val requestedPage = url.withoutFragment()
+        if (resumePage?.withoutFragment() != requestedPage || tunnel.withoutFragment() == requestedPage) return false
+
+        resumePage = null
+        openHarness(tunnel)
+        return true
+    }
+
+    private fun Uri.withoutFragment(): Uri = if (fragment == null) this else buildUpon().fragment(null).build()
 
     @Suppress("DEPRECATION")
     private fun openFileChooser(callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
         val multiple = params.mode == FileChooserParams.MODE_OPEN_MULTIPLE
         if (!multiple && params.mode != FileChooserParams.MODE_OPEN) return false
-        if (fileChooserOpen) {
+        if (fileSelection != null) {
             callback.onReceiveValue(null)
             return true
         }
@@ -182,12 +241,12 @@ class MainActivity : Activity() {
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
         }
 
-        fileChooser = callback
-        fileChooserOpen = true
+        val requestCode = nextFileRequest
+        nextFileRequest = if (requestCode == 0xffff) 1 else requestCode + 1
+        fileSelection = FileSelection(requestCode, callback)
         try {
-            startActivityForResult(intent, FILE_CHOOSER_REQUEST)
+            startActivityForResult(intent, requestCode)
         } catch (_: ActivityNotFoundException) {
-            fileChooserOpen = false
             finishFileChooser(null)
             Toast.makeText(this, R.string.file_picker_unavailable, Toast.LENGTH_SHORT).show()
         }
@@ -197,8 +256,7 @@ class MainActivity : Activity() {
     @Deprecated("Receives the platform document picker's result.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != FILE_CHOOSER_REQUEST) return
-        fileChooserOpen = false
+        if (requestCode != fileSelection?.requestCode) return
         if (resultCode != RESULT_OK || data == null || activeHarness() == null) {
             finishFileChooser(null)
             return
@@ -216,8 +274,8 @@ class MainActivity : Activity() {
     }
 
     private fun finishFileChooser(files: Array<Uri>?) {
-        val callback = fileChooser
-        fileChooser = null
+        val callback = fileSelection?.callback
+        fileSelection = null
         callback?.onReceiveValue(files)
     }
 
@@ -249,8 +307,21 @@ class MainActivity : Activity() {
         handler.removeCallbacks(popupTimeout)
         val child = popup ?: return
         popup = null
-        child.stopLoading()
         handler.post { child.destroy() }
+    }
+
+    private fun recoverBrowser(deadView: WebView) {
+        resumePage = lastHarnessPage ?: resumePage
+        selectFilesAgain = selectFilesAgain || fileSelection != null
+        fileSelection = null
+        resetNavigation()
+
+        val oldPopup = popup
+        // A shared renderer can trigger a separate callback for the popup in the same batch.
+        if (oldPopup != null) handler.post { if (popup === oldPopup) closePopup() }
+        destroyBrowser(deadView)
+        createBrowser()
+        screen.unavailable(R.string.webview_closed, R.string.webview_closed_detail, ::connect, ::signOut)
     }
 
     private fun openSystemBrowser(url: Uri) {
@@ -314,21 +385,26 @@ class MainActivity : Activity() {
     }
 
     private fun stop() {
-        clearTimeout()
         closePopup()
         finishFileChooser(null)
         webView.settings.setSupportMultipleWindows(false)
         if (destination is Destination.Harness) {
             WebViewCompat.removeWebMessageListener(webView, CONNECTION_BRIDGE)
         }
+        resetNavigation()
+        webView.stopLoading()
+    }
+
+    private fun resetNavigation() {
+        clearTimeout()
         deviceProbe = null
         destination = Destination.Idle
         mainPage = null
+        lastHarnessPage = null
         gatewaySigningIn = false
         harnessOpened = false
         showingConnectionOptions = false
         updateSystemBack()
-        webView.stopLoading()
     }
 
     private fun unload() {
@@ -396,11 +472,17 @@ class MainActivity : Activity() {
                 clearTimeout()
                 gatewaySigningIn = false
                 harnessOpened = true
+                resumePage = null
+                lastHarnessPage = url
                 webView.settings.setSupportMultipleWindows(true)
                 updateSystemBack()
                 if (!showingConnectionOptions) {
                     screen.showHarness()
                     webView.evaluateJavascript(connectionMenuScript, null)
+                }
+                if (selectFilesAgain) {
+                    selectFilesAgain = false
+                    Toast.makeText(this, R.string.file_selection_interrupted, Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -419,7 +501,7 @@ class MainActivity : Activity() {
                     val tunnel = RemoteWebFlow.tunnelUrl(payload.getString("body"))
                     rememberSession(true)
                     if (tunnel == null) showUnavailable(R.string.no_tunnel, R.string.no_tunnel_detail)
-                    else open(tunnel.toString(), Destination.Harness(tunnel))
+                    else openHarness(tunnel)
                 }
                 401 -> {
                     rememberSession(false)
@@ -434,6 +516,12 @@ class MainActivity : Activity() {
         } catch (_: JSONException) {
             showConnectionFailure()
         }
+    }
+
+    private fun openHarness(tunnel: Uri) {
+        resumePage = resumePage?.takeIf { RemoteWebFlow.sameOrigin(it, tunnel) }
+        val page = resumePage ?: tunnel
+        open(page.toString(), Destination.Harness(tunnel))
     }
 
     private fun isLogin() = destination == Destination.SignIn || gatewaySigningIn
@@ -462,6 +550,8 @@ class MainActivity : Activity() {
     }
 
     private fun signOut() {
+        resumePage = null
+        selectFilesAgain = false
         unload()
         screen.progress(false) {}
         preferences.edit().remove(SESSION_HINT).apply()
@@ -526,16 +616,22 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stop()
-        (webView.parent as? android.view.ViewGroup)?.removeView(webView)
-        webView.destroy()
+        destroyBrowser(webView)
         super.onDestroy()
     }
 
+    private fun destroyBrowser(view: WebView) {
+        (view.parent as? android.view.ViewGroup)?.removeView(view)
+        view.destroy()
+    }
+
     private companion object {
-        const val FILE_CHOOSER_REQUEST = 1
         const val CONNECTION_BRIDGE = "PenguinRemoteConnection"
         const val PAGE_TIMEOUT_MS = 20_000L
         const val POPUP_TIMEOUT_MS = 60_000L
         const val SESSION_HINT = "session_may_exist"
+        const val STATE_HARNESS_PAGE = "harness_page"
+        const val STATE_SELECT_FILES_AGAIN = "select_files_again"
+        const val STATE_NEXT_FILE_REQUEST = "next_file_request"
     }
 }

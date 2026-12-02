@@ -23,4 +23,8 @@
     <string name="webview_update">请更新手机的 Android System WebView，然后重试。</string>
     <string name="browser_unavailable">无法打开系统浏览器。</string>
     <string name="file_picker_unavailable">无法打开系统文件选择器。</string>
+    <string name="file_selection_interrupted">上次选择文件已中断，请重新选择。</string>
+    <string name="browser_window_closed">网页窗口已关闭，请重试。</string>
+    <string name="webview_closed">Harness 页面已关闭</string>
+    <string name="webview_closed_detail">请重试以恢复远程会话。</string>
 </resources>
