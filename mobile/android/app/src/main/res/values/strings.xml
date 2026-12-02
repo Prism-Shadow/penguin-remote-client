@@ -27,4 +27,9 @@
     <string name="browser_window_closed">网页窗口已关闭，请重试。</string>
     <string name="webview_closed">Harness 页面已关闭</string>
     <string name="webview_closed_detail">请重试以恢复远程会话。</string>
+    <string name="notifications_channel">任务完成通知</string>
+    <string name="notifications_enabled">系统通知已开启</string>
+    <string name="notifications_enabled_detail">Penguin Remote 已获得显示任务提醒的权限。</string>
+    <string name="task_completed">任务已结束</string>
+    <string name="task_completed_detail">点击查看 Harness 会话。</string>
 </resources>

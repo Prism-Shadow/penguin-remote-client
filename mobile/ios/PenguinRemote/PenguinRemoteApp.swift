@@ -3,16 +3,23 @@ import UIKit
 
 @main
 struct PenguinRemoteApp: App {
+    @UIApplicationDelegateAdaptor(CompletionNotifications.self) private var notifications
+
     var body: some Scene {
         WindowGroup {
-            RemoteHome()
+            RemoteHome(notifications: notifications)
         }
     }
 }
 
 @MainActor
 private struct RemoteHome: View {
-    @StateObject private var browser = RemoteBrowser()
+    @StateObject private var browser: RemoteBrowser
+
+    init(notifications: CompletionNotifications) {
+        _browser = StateObject(wrappedValue: RemoteBrowser(notifications: notifications))
+    }
+
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .largeTitle) private var appTitleSize = 36.0
     @ScaledMetric(relativeTo: .title) private var sectionTitleSize = 28.0
