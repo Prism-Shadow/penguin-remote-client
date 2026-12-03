@@ -29,13 +29,24 @@ internal class HarnessDownload(private val activity: Activity) {
     private var awaitingDestination: Transfer? = null
     private var saving = false
 
-    fun receive(raw: String): String {
+    fun removeAbandonedDownloads() {
+        if (cleanedAbandonedDownloads) return
+        cleanedAbandonedDownloads = true
+        File(activity.cacheDir, STAGING_DIRECTORY).deleteRecursively()
+    }
+
+    fun receive(raw: String): String? {
         if (raw.length > MAX_BASE64 + 256) return "error"
         val message = runCatching { JSONObject(raw) }.getOrNull() ?: return "error"
+        val operation = message.optString("op")
+        if (operation == "busy") {
+            notify(R.string.download_busy)
+            return null
+        }
         val id = message.optString("id")
         if (!ID.matches(id)) return "error"
         return try {
-            when (message.optString("op")) {
+            when (operation) {
                 "begin" -> begin(id, message.optString("name"), message.optString("mime"))
                 "chunk" -> {
                     val transfer = receiving?.takeIf { it.id == id } ?: return "error"
@@ -69,8 +80,13 @@ internal class HarnessDownload(private val activity: Activity) {
     }
 
     private fun begin(id: String, name: String, mime: String): String {
-        if (receiving != null || awaitingDestination != null || saving) return "busy"
-        val file = File.createTempFile("harness-", ".part", activity.cacheDir)
+        if (receiving != null || awaitingDestination != null || saving) {
+            notify(R.string.download_busy)
+            return "busy"
+        }
+        val directory = File(activity.cacheDir, STAGING_DIRECTORY)
+        check(directory.isDirectory || directory.mkdir())
+        val file = File.createTempFile("harness-", ".part", directory)
         val sink = try {
             file.outputStream().buffered()
         } catch (error: Exception) {
@@ -149,8 +165,10 @@ internal class HarnessDownload(private val activity: Activity) {
     companion object {
         const val BRIDGE = "PenguinRemoteDownload"
         const val REQUEST_CODE = 0
+        private const val STAGING_DIRECTORY = "harness-downloads"
         private const val MAX_BASE64 = 87_384 // Base64 length of 64 KiB
         private val ID = Regex("[a-f0-9-]{36}")
         private val MIME = Regex("[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+")
+        private var cleanedAbandonedDownloads = false
     }
 }

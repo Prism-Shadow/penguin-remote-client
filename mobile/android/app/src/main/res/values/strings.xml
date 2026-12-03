@@ -27,6 +27,7 @@
     <string name="download_failed">无法下载文件，请重试。</string>
     <string name="download_save_failed">无法保存文件，请重试。</string>
     <string name="download_saved">文件已保存。</string>
+    <string name="download_busy">已有文件正在下载或保存，请稍后再试。</string>
     <string name="browser_window_closed">网页窗口已关闭，请重试。</string>
     <string name="webview_closed">Harness 页面已关闭</string>
     <string name="webview_closed_detail">请重试以恢复远程会话。</string>

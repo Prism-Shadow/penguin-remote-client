@@ -45,10 +45,13 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     @Published private(set) var screen: Screen = .signIn(nil)
     @Published var loginNotice = false
     @Published var downloadFailed = false
+    @Published var downloadBusy = false
     private lazy var downloads = HarnessDownload(webView: webView, activeHarness: { [weak self] in
         self?.activeHarness
     }, showFailure: { [weak self] in
         self?.downloadFailed = true
+    }, showBusy: { [weak self] in
+        self?.downloadBusy = true
     })
 
     private var destination: Destination = .idle
@@ -112,6 +115,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     func start() {
         guard !started else { return }
         started = true
+        HarnessDownload.removeAbandonedDownloads()
         notifications.openConversation = { [weak self] page in self?.openCompletedConversation(page) }
         webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
             guard let self, case .idle = destination, case .signIn(nil) = screen else { return }
@@ -221,6 +225,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func stop() {
+        downloadBusy = false
         mainFrameGeneration &+= 1
         stopWaitingForLoginPage()
         closePopup()

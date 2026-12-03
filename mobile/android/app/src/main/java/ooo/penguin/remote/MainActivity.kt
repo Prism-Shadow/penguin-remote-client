@@ -80,6 +80,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        downloads.removeAbandonedDownloads()
         resumePage = completionNotifications.takePage(intent)
             ?: savedInstanceState?.getString(STATE_HARNESS_PAGE)?.let(Uri::parse)
         selectFilesAgain = savedInstanceState?.getBoolean(STATE_SELECT_FILES_AGAIN) == true
@@ -423,7 +424,7 @@ class MainActivity : Activity() {
             if (view === webView && isMainFrame && activeHarness() == harness && page != null && data != null &&
                 RemoteWebFlow.sameOrigin(sourceOrigin, harness.target) && RemoteWebFlow.sameOrigin(page, harness.target)
             ) {
-                reply.postMessage(downloads.receive(data))
+                downloads.receive(data)?.let(reply::postMessage)
             } else {
                 reply.postMessage("error")
             }

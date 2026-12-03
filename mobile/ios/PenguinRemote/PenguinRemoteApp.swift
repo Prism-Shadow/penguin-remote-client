@@ -63,6 +63,20 @@ private struct RemoteHome: View {
         .ignoresSafeArea(.container, edges: ignoredContainerEdges)
         .background(colors.canvas.ignoresSafeArea())
         .tint(colors.accent)
+        .overlay(alignment: .bottom) {
+            if browser.downloadBusy {
+                Text("已有文件正在下载或保存，请稍后再试。")
+                    .font(.footnote)
+                    .padding(12)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 32)
+                    .allowsHitTesting(false)
+                    .task {
+                        try? await Task.sleep(for: .seconds(2))
+                        if !Task.isCancelled { browser.downloadBusy = false }
+                    }
+            }
+        }
         .onAppear { browser.start() }
         .alert("无法在 App 内打开此登录方式", isPresented: $browser.loginNotice) {
             Button("返回") {}

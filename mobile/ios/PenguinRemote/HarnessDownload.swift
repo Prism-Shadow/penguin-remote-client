@@ -11,9 +11,15 @@ final class HarnessDownload: NSObject, WKScriptMessageHandlerWithReply, UIDocume
 
     private static let bridge = "PenguinRemoteDownload"
     private static let maxBase64 = 87_384 // Base64 length of 64 KiB
+    private static let stagingDirectory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("HarnessDownloads", isDirectory: true)
+    private static let cleanedAbandonedDownloads: Void = {
+        try? FileManager.default.removeItem(at: stagingDirectory)
+    }()
     private weak var webView: WKWebView?
     private let activeHarness: () -> URL?
     private let showFailure: () -> Void
+    private let showBusy: () -> Void
     private var receiving: Transfer?
     private var exporting: URL?
 
@@ -27,12 +33,18 @@ final class HarnessDownload: NSObject, WKScriptMessageHandlerWithReply, UIDocume
         return try? String(contentsOf: url, encoding: .utf8)
     }()
 
-    init(webView: WKWebView, activeHarness: @escaping () -> URL?, showFailure: @escaping () -> Void) {
+    init(webView: WKWebView, activeHarness: @escaping () -> URL?, showFailure: @escaping () -> Void,
+         showBusy: @escaping () -> Void) {
         self.webView = webView
         self.activeHarness = activeHarness
         self.showFailure = showFailure
+        self.showBusy = showBusy
         super.init()
         webView.configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: Self.bridge)
+    }
+
+    static func removeAbandonedDownloads() {
+        _ = cleanedAbandonedDownloads
     }
 
     func prepare(for target: URL) {
@@ -57,8 +69,16 @@ final class HarnessDownload: NSObject, WKScriptMessageHandlerWithReply, UIDocume
               RemoteWebFlow.isSameOrigin(source, as: target),
               message.frameInfo.securityOrigin.protocol == "https",
               message.frameInfo.securityOrigin.host.lowercased() == target.host?.lowercased(),
-              let data = message.body as? [String: String],
-              let operation = data["op"], let id = data["id"], UUID(uuidString: id) != nil else {
+              let data = message.body as? [String: String], let operation = data["op"] else {
+            replyHandler("error", nil)
+            return
+        }
+        if operation == "busy" {
+            showBusy()
+            replyHandler("ok", nil)
+            return
+        }
+        guard let id = data["id"], UUID(uuidString: id) != nil else {
             replyHandler("error", nil)
             return
         }
@@ -73,12 +93,15 @@ final class HarnessDownload: NSObject, WKScriptMessageHandlerWithReply, UIDocume
     private func receive(_ operation: String, id: String, data: [String: String]) throws -> String {
         switch operation {
         case "begin":
-            guard receiving == nil, exporting == nil else { return "busy" }
+            guard receiving == nil, exporting == nil else {
+                showBusy()
+                return "busy"
+            }
             let name = (data["name"] ?? "").components(separatedBy: CharacterSet(charactersIn: "/\\")).last ?? ""
             let cleaned = name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
             let filename = String(String.UnicodeScalarView(cleaned)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            let directory = Self.stagingDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let file = directory.appendingPathComponent(["", ".", ".."].contains(filename) ? "download" : filename)
             do {
                 try Data().write(to: file)

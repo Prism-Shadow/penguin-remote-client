@@ -9,6 +9,7 @@
     const idleTimeout = 60_000;
     let waiting;
     let running = false;
+    let lastBusyNotice = -Infinity;
     if (android) {
         android.onmessage = ({ data }) => waiting?.(data);
     }
@@ -27,6 +28,15 @@
             };
             android.postMessage(JSON.stringify(message));
         });
+    }
+
+    function reportBusy() {
+        const now = performance.now();
+        if (now - lastBusyNotice < 2000) return;
+        lastBusyNotice = now;
+        const message = { op: "busy" };
+        if (ios) void ios.postMessage(message).catch(() => {});
+        else android.postMessage(JSON.stringify(message));
     }
 
     function decodeName(value) {
@@ -119,7 +129,10 @@
         const url = new URL(anchor.href, location.href);
         if (url.origin !== location.origin || !["https:", "blob:"].includes(url.protocol)) return;
         event.preventDefault();
-        if (running) return;
+        if (running) {
+            reportBusy();
+            return;
+        }
         running = true;
         void transfer(url, anchor.download, blobs.get(url.href));
     }, true);
