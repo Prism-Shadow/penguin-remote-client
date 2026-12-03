@@ -1,6 +1,8 @@
 package ooo.penguin.remote
 
+import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -15,6 +17,7 @@ import android.os.Process
 import android.widget.Toast
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -75,6 +78,9 @@ class MainActivity : Activity() {
     private var popup: WebView? = null
     private val popupTimeout = Runnable { closePopup() }
     private var fileSelection: FileSelection? = null
+    private var pendingMicrophoneRequest: PermissionRequest? = null
+    private var requestingMicrophonePermission = false
+    private var microphoneConfirmation: AlertDialog? = null
     private var nextFileRequest = 1
     private var selectFilesAgain = false
 
@@ -117,8 +123,9 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == CompletionNotifications.REQUEST_PERMISSION) {
-            completionNotifications.onPermissionResult(grantResults)
+        when (requestCode) {
+            CompletionNotifications.REQUEST_PERMISSION -> completionNotifications.onPermissionResult(grantResults)
+            REQUEST_MICROPHONE -> finishMicrophonePermission(grantResults)
         }
     }
 
@@ -150,7 +157,28 @@ class MainActivity : Activity() {
             allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
-        webView.webChromeClient = object : WebChromeClient() {
+        val browser = webView
+        browser.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                if (browser !== webView || !hasWindowFocus() || requestingMicrophonePermission ||
+                    pendingMicrophoneRequest != null || !canRequestMicrophone(request)
+                ) {
+                    request.deny()
+                    return
+                }
+                pendingMicrophoneRequest = request
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    confirmMicrophoneRequest(request)
+                } else {
+                    requestingMicrophonePermission = true
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MICROPHONE)
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (pendingMicrophoneRequest === request) clearMicrophoneRequest()
+            }
+
             override fun onShowFileChooser(
                 view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams,
             ): Boolean {
@@ -215,6 +243,7 @@ class MainActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (view !== webView) return
+                cancelMicrophoneRequest()
                 finishFileChooser(null)
                 completionNotifications.cancelPermissionReply()
                 downloads.cancelTransfer()
@@ -320,6 +349,53 @@ class MainActivity : Activity() {
                 PackageManager.PERMISSION_GRANTED
         }.toTypedArray().takeIf { it.isNotEmpty() }
         finishFileChooser(readable)
+    }
+
+    private fun finishMicrophonePermission(grantResults: IntArray) {
+        requestingMicrophonePermission = false
+        val request = pendingMicrophoneRequest ?: return
+        answerMicrophoneRequest(request, grantResults.singleOrNull() == PackageManager.PERMISSION_GRANTED)
+    }
+
+    private fun confirmMicrophoneRequest(request: PermissionRequest) {
+        // The OS permission covers the app. WebView requests are attributed to an origin,
+        // so an already-granted OS permission still needs confirmation for this request.
+        microphoneConfirmation = AlertDialog.Builder(this)
+            .setTitle(R.string.microphone_confirm_title)
+            .setPositiveButton(R.string.microphone_confirm_allow) { _, _ -> answerMicrophoneRequest(request, true) }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> answerMicrophoneRequest(request, false) }
+            .setOnCancelListener { answerMicrophoneRequest(request, false) }
+            .show()
+    }
+
+    private fun answerMicrophoneRequest(request: PermissionRequest, allow: Boolean) {
+        if (pendingMicrophoneRequest !== request) return
+        clearMicrophoneRequest()
+        if (allow && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+            canRequestMicrophone(request)
+        ) {
+            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+        } else {
+            request.deny()
+        }
+    }
+
+    private fun canRequestMicrophone(request: PermissionRequest): Boolean {
+        val harness = activeHarness() ?: return false
+        val page = webView.url?.let(Uri::parse) ?: return false
+        return request.resources.singleOrNull() == PermissionRequest.RESOURCE_AUDIO_CAPTURE &&
+            RemoteWebFlow.sameOrigin(request.origin, harness.target) &&
+            RemoteWebFlow.sameOrigin(page, harness.target)
+    }
+
+    private fun cancelMicrophoneRequest() {
+        pendingMicrophoneRequest?.let { answerMicrophoneRequest(it, false) }
+    }
+
+    private fun clearMicrophoneRequest() {
+        pendingMicrophoneRequest = null
+        microphoneConfirmation?.dismiss()
+        microphoneConfirmation = null
     }
 
     private fun finishFileChooser(files: Array<Uri>?) {
@@ -482,6 +558,7 @@ class MainActivity : Activity() {
 
     private fun resetNavigation() {
         completionNotifications.cancelPermissionReply()
+        cancelMicrophoneRequest()
         clearTimeout()
         deviceProbe = null
         destination = Destination.Idle
@@ -687,6 +764,7 @@ class MainActivity : Activity() {
         showingConnectionOptions = true
         downloads.cancelTransfer()
         updateSystemBack()
+        cancelMicrophoneRequest()
         screen.connectionOptions(
             resume = {
                 showingConnectionOptions = false
@@ -719,6 +797,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val CONNECTION_BRIDGE = "PenguinRemoteConnection"
+        const val REQUEST_MICROPHONE = 1000
         const val PAGE_TIMEOUT_MS = 20_000L
         const val POPUP_TIMEOUT_MS = 60_000L
         const val SESSION_HINT = "session_may_exist"

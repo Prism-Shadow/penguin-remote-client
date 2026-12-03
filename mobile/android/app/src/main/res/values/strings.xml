@@ -36,4 +36,6 @@
     <string name="notifications_enabled_detail">Penguin Remote 已获得显示任务提醒的权限。</string>
     <string name="task_completed">任务已结束</string>
     <string name="task_completed_detail">点击查看 Harness 会话。</string>
+    <string name="microphone_confirm_title">允许当前 Harness 页面使用麦克风？</string>
+    <string name="microphone_confirm_allow">本次允许</string>
 </resources>
