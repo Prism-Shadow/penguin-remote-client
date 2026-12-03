@@ -13,6 +13,8 @@
 		010000000000000000000005 /* connection-menu.js in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000006 /* connection-menu.js */; };
 		010000000000000000000006 /* CompletionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000007 /* CompletionNotifications.swift */; };
 		010000000000000000000007 /* harness-notifications.js in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000008 /* harness-notifications.js */; };
+		010000000000000000000008 /* HarnessDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000009 /* HarnessDownload.swift */; };
+		010000000000000000000009 /* harness-download.js in Resources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000000A /* harness-download.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -24,6 +26,8 @@
 		020000000000000000000006 /* connection-menu.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "connection-menu.js"; path = "Resources/connection-menu.js"; sourceTree = "<group>"; };
 		020000000000000000000007 /* CompletionNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompletionNotifications.swift; sourceTree = "<group>"; };
 		020000000000000000000008 /* harness-notifications.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "harness-notifications.js"; path = "Resources/harness-notifications.js"; sourceTree = "<group>"; };
+		020000000000000000000009 /* HarnessDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarnessDownload.swift; sourceTree = "<group>"; };
+		02000000000000000000000A /* harness-download.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "harness-download.js"; path = "Resources/harness-download.js"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -45,6 +49,8 @@
 				020000000000000000000006 /* connection-menu.js */,
 				020000000000000000000007 /* CompletionNotifications.swift */,
 				020000000000000000000008 /* harness-notifications.js */,
+				020000000000000000000009 /* HarnessDownload.swift */,
+				02000000000000000000000A /* harness-download.js */,
 			);
 			path = PenguinRemote;
 			sourceTree = "<group>";
@@ -75,6 +81,7 @@
 				010000000000000000000002 /* HarnessWebView.swift in Sources */,
 				010000000000000000000003 /* RemoteWebFlow.swift in Sources */,
 				010000000000000000000006 /* CompletionNotifications.swift in Sources */,
+				010000000000000000000008 /* HarnessDownload.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -88,6 +95,7 @@
 				010000000000000000000004 /* Assets.xcassets in Resources */,
 				010000000000000000000005 /* connection-menu.js in Resources */,
 				010000000000000000000007 /* harness-notifications.js in Resources */,
+				010000000000000000000009 /* harness-download.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

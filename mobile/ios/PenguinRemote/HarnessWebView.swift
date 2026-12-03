@@ -44,6 +44,15 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }()
     @Published private(set) var screen: Screen = .signIn(nil)
     @Published var loginNotice = false
+    @Published var downloadFailed = false
+    @Published var downloadBusy = false
+    private lazy var downloads = HarnessDownload(webView: webView, activeHarness: { [weak self] in
+        self?.activeHarness
+    }, showFailure: { [weak self] in
+        self?.downloadFailed = true
+    }, showBusy: { [weak self] in
+        self?.downloadBusy = true
+    })
 
     private var destination: Destination = .idle
     private var pendingNavigation: WKNavigation?
@@ -106,6 +115,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     func start() {
         guard !started else { return }
         started = true
+        HarnessDownload.removeAbandonedDownloads()
         notifications.openConversation = { [weak self] page in self?.openCompletedConversation(page) }
         webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
             guard let self, case .idle = destination, case .signIn(nil) = screen else { return }
@@ -131,6 +141,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     func openConnectionOptions() {
         guard case .harness = screen else { return }
+        downloads.cancelTransfer()
         focusZoom.reset()
         screen = .connectionOptions
     }
@@ -214,9 +225,11 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func stop() {
+        downloadBusy = false
         mainFrameGeneration &+= 1
         stopWaitingForLoginPage()
         closePopup()
+        downloads.stop()
         focusZoom.reset()
         destination = .idle
         pendingNavigation = nil
@@ -232,6 +245,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private func load(_ url: URL, destination: Destination, timeoutInterval: TimeInterval = 20) {
         stop()
         self.destination = destination
+        if case .harness(let target) = destination { downloads.prepare(for: target) }
         didOpenHarness = false
         screen = .loading
         pendingNavigation = webView.load(URLRequest(url: url, timeoutInterval: timeoutInterval))
@@ -490,6 +504,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === self.webView else { return }
+        downloads.cancelTransfer()
         focusZoom.reset()
         if let url = webView.url {
             showTrustedLoginPage(url)

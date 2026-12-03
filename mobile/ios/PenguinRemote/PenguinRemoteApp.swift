@@ -63,11 +63,28 @@ private struct RemoteHome: View {
         .ignoresSafeArea(.container, edges: ignoredContainerEdges)
         .background(colors.canvas.ignoresSafeArea())
         .tint(colors.accent)
+        .overlay(alignment: .bottom) {
+            if browser.downloadBusy {
+                Text("已有文件正在下载或保存，请稍后再试。")
+                    .font(.footnote)
+                    .padding(12)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 32)
+                    .allowsHitTesting(false)
+                    .task {
+                        try? await Task.sleep(for: .seconds(2))
+                        if !Task.isCancelled { browser.downloadBusy = false }
+                    }
+            }
+        }
         .onAppear { browser.start() }
         .alert("无法在 App 内打开此登录方式", isPresented: $browser.loginNotice) {
             Button("返回") {}
         } message: {
             Text("请使用 Penguin Go 登录页支持的手机号、邮箱或密码登录。")
+        }
+        .alert("无法下载或保存文件，请重试。", isPresented: $browser.downloadFailed) {
+            Button("好") {}
         }
     }
 
