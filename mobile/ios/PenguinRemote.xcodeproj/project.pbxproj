@@ -1,0 +1,210 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		010000000000000000000001 /* PenguinRemoteApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000001 /* PenguinRemoteApp.swift */; };
+		010000000000000000000002 /* HarnessWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000002 /* HarnessWebView.swift */; };
+		010000000000000000000003 /* RemoteWebFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000003 /* RemoteWebFlow.swift */; };
+		010000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000004 /* Assets.xcassets */; };
+		010000000000000000000005 /* connection-menu.js in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000006 /* connection-menu.js */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		020000000000000000000001 /* PenguinRemoteApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PenguinRemoteApp.swift; sourceTree = "<group>"; };
+		020000000000000000000002 /* HarnessWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarnessWebView.swift; sourceTree = "<group>"; };
+		020000000000000000000003 /* RemoteWebFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteWebFlow.swift; sourceTree = "<group>"; };
+		020000000000000000000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		020000000000000000000005 /* PenguinRemote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PenguinRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		020000000000000000000006 /* connection-menu.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "connection-menu.js"; path = "Resources/connection-menu.js"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		030000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				030000000000000000000002 /* PenguinRemote */,
+				030000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		030000000000000000000002 /* PenguinRemote */ = {
+			isa = PBXGroup;
+			children = (
+				020000000000000000000001 /* PenguinRemoteApp.swift */,
+				020000000000000000000002 /* HarnessWebView.swift */,
+				020000000000000000000003 /* RemoteWebFlow.swift */,
+				020000000000000000000004 /* Assets.xcassets */,
+				020000000000000000000006 /* connection-menu.js */,
+			);
+			path = PenguinRemote;
+			sourceTree = "<group>";
+		};
+		030000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (020000000000000000000005 /* PenguinRemote.app */,);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		040000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		040000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				010000000000000000000001 /* PenguinRemoteApp.swift in Sources */,
+				010000000000000000000002 /* HarnessWebView.swift in Sources */,
+				010000000000000000000003 /* RemoteWebFlow.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+		040000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				010000000000000000000004 /* Assets.xcassets in Resources */,
+				010000000000000000000005 /* connection-menu.js in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXNativeTarget section */
+		050000000000000000000001 /* PenguinRemote */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 080000000000000000000002 /* Target configuration list */;
+			buildPhases = (
+				040000000000000000000001 /* Sources */,
+				040000000000000000000002 /* Frameworks */,
+				040000000000000000000003 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = PenguinRemote;
+			productName = PenguinRemote;
+			productReference = 020000000000000000000005 /* PenguinRemote.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		060000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = 080000000000000000000001 /* Project configuration list */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = ("zh-Hans", Base);
+			mainGroup = 030000000000000000000001;
+			productRefGroup = 030000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (050000000000000000000001 /* PenguinRemote */,);
+		};
+/* End PBXProject section */
+
+/* Begin XCBuildConfiguration section */
+		070000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		070000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		070000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Penguin Remote";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.penguin.remote.preview;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		070000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Penguin Remote";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = org.penguin.remote.preview;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		080000000000000000000001 /* Project configuration list */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				070000000000000000000001 /* Debug */,
+				070000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		080000000000000000000002 /* Target configuration list */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				070000000000000000000003 /* Debug */,
+				070000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+	};
+	rootObject = 060000000000000000000001 /* Project object */;
+}
