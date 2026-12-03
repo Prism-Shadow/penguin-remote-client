@@ -4,10 +4,15 @@ import UIKit
 @main
 struct PenguinRemoteApp: App {
     @UIApplicationDelegateAdaptor(CompletionNotifications.self) private var notifications
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RemoteHome(notifications: notifications)
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    guard phase == .active else { return }
+                    Task { await notifications.requestAuthorizationIfNeeded() }
+                }
         }
     }
 }

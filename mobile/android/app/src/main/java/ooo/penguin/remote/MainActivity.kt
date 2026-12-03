@@ -90,17 +90,23 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val page = completionNotifications.takePage(intent) ?: return
+        resumePage = page
         if (!preferences.getBoolean(SESSION_HINT, false)) return
         val current = activeHarness()
         if (current != null && RemoteWebFlow.sameOrigin(page, current.target)) {
             if (webView.url != page.toString()) {
-                resumePage = page
                 webView.loadUrl(page.toString())
+            } else {
+                resumePage = null
             }
         } else {
-            resumePage = page
             connect()
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) completionNotifications.requestOnFirstLaunch()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
@@ -112,7 +118,7 @@ class MainActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString(STATE_HARNESS_PAGE, (lastHarnessPage ?: resumePage)?.toString())
+        outState.putString(STATE_HARNESS_PAGE, (resumePage ?: lastHarnessPage)?.toString())
         outState.putBoolean(STATE_SELECT_FILES_AGAIN, selectFilesAgain || fileSelection != null)
         outState.putInt(STATE_NEXT_FILE_REQUEST, nextFileRequest)
     }
@@ -343,7 +349,7 @@ class MainActivity : Activity() {
     }
 
     private fun recoverBrowser(deadView: WebView) {
-        resumePage = lastHarnessPage ?: resumePage
+        resumePage = resumePage ?: lastHarnessPage
         selectFilesAgain = selectFilesAgain || fileSelection != null
         fileSelection = null
         notificationScriptHandler = null

@@ -56,6 +56,7 @@
 
     window.Notification = HarnessNotification;
     void request("status");
+    window.addEventListener("focus", () => { void request("status"); });
     document.addEventListener("visibilitychange", () => {
         if (!document.hidden) void request("status");
     });

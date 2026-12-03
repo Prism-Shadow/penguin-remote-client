@@ -8,6 +8,7 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
     private static let taskPrefix = "penguin-task-"
     private let center = UNUserNotificationCenter.current()
     private var pendingPage: URL?
+    private var requestingAuthorization = false
 
     var openConversation: ((URL) -> Void)? {
         didSet {
@@ -24,16 +25,22 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
         return true
     }
 
+    func requestAuthorizationIfNeeded() async {
+        guard !requestingAuthorization, UIApplication.shared.applicationState == .active else { return }
+        requestingAuthorization = true
+        defer { requestingAuthorization = false }
+
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .notDetermined,
+              UIApplication.shared.applicationState == .active else { return }
+        _ = try? await center.requestAuthorization(options: [.alert, .sound])
+    }
+
     func receive(_ message: String, target: URL, isCurrent: () -> Bool) async -> String {
         guard message.utf8.count <= 512,
               let data = try? JSONDecoder().decode(Message.self, from: Data(message.utf8)) else { return "default" }
         switch data.action {
-        case "status":
-            return await permission()
-        case "permission":
-            if isCurrent() && UIApplication.shared.applicationState == .active {
-                _ = try? await center.requestAuthorization(options: [.alert, .sound])
-            }
+        case "status", "permission":
             return await permission()
         case "notify":
             if await permission() == "granted", isCurrent(), let tag = data.tag {

@@ -20,6 +20,15 @@ internal class CompletionNotifications(private val activity: Activity) {
     private var requestingPermission = false
     private var permissionReply: ((String) -> Unit)? = null
 
+    fun requestOnFirstLaunch() {
+        if (Build.VERSION.SDK_INT < 33 || requestingPermission || permission() != "default" ||
+            preferences.getBoolean(ASKED, false) || preferences.getBoolean(STARTUP_PROMPT, false)
+        ) return
+
+        preferences.edit().putBoolean(STARTUP_PROMPT, true).apply()
+        requestPermission()
+    }
+
     fun receive(message: String, target: Uri, active: Boolean, reply: (String) -> Unit) {
         if (message.length > 512) return
         val data = try { JSONObject(message) } catch (_: JSONException) { return }
@@ -66,10 +75,10 @@ internal class CompletionNotifications(private val activity: Activity) {
             "granted" else "denied"
     }
 
-    private fun requestPermission(reply: (String) -> Unit) {
+    private fun requestPermission(reply: ((String) -> Unit)? = null) {
         val current = permission()
         if (Build.VERSION.SDK_INT < 33 || current != "default" || requestingPermission) {
-            reply(current)
+            reply?.invoke(current)
             return
         }
         requestingPermission = true
@@ -140,6 +149,7 @@ internal class CompletionNotifications(private val activity: Activity) {
         private const val NOTIFICATION_ID = 9431
         private const val CHANNEL = "harness-completion"
         private const val ASKED = "asked"
+        private const val STARTUP_PROMPT = "startup_permission_prompt"
         private const val TAP_TOKEN = "completion_tap_token"
         private const val OPEN_CONVERSATION = "ooo.penguin.remote.OPEN_COMPLETED_CONVERSATION"
         private const val TASK_TAG = "penguin-task-"
