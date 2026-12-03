@@ -27,6 +27,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONException
@@ -49,6 +51,11 @@ class MainActivity : Activity() {
     private val connectionMenuScript by lazy {
         assets.open("connection-menu.js").bufferedReader().use { it.readText() }
     }
+    private val notificationScript by lazy {
+        assets.open("harness-notifications.js").bufferedReader().use { it.readText() }
+    }
+    private val completionNotifications by lazy { CompletionNotifications(this) }
+    private var notificationScriptHandler: ScriptHandler? = null
     private val preferences by lazy { getSharedPreferences("remote", MODE_PRIVATE) }
     private var destination: Destination = Destination.Idle
     private var mainPage: Uri? = null
@@ -68,7 +75,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        resumePage = savedInstanceState?.getString(STATE_HARNESS_PAGE)?.let(Uri::parse)
+        resumePage = completionNotifications.takePage(intent)
+            ?: savedInstanceState?.getString(STATE_HARNESS_PAGE)?.let(Uri::parse)
         selectFilesAgain = savedInstanceState?.getBoolean(STATE_SELECT_FILES_AGAIN) == true
         nextFileRequest = savedInstanceState?.getInt(STATE_NEXT_FILE_REQUEST, 1) ?: 1
         createBrowser()
@@ -79,9 +87,38 @@ class MainActivity : Activity() {
         if (preferences.getBoolean(SESSION_HINT, false)) connect() else showSignIn()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val page = completionNotifications.takePage(intent) ?: return
+        resumePage = page
+        if (!preferences.getBoolean(SESSION_HINT, false)) return
+        val current = activeHarness()
+        if (current != null && RemoteWebFlow.sameOrigin(page, current.target)) {
+            if (webView.url != page.toString()) {
+                webView.loadUrl(page.toString())
+            } else {
+                resumePage = null
+            }
+        } else {
+            connect()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) completionNotifications.requestOnFirstLaunch()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == CompletionNotifications.REQUEST_PERMISSION) {
+            completionNotifications.onPermissionResult(grantResults)
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString(STATE_HARNESS_PAGE, (lastHarnessPage ?: resumePage)?.toString())
+        outState.putString(STATE_HARNESS_PAGE, (resumePage ?: lastHarnessPage)?.toString())
         outState.putBoolean(STATE_SELECT_FILES_AGAIN, selectFilesAgain || fileSelection != null)
         outState.putInt(STATE_NEXT_FILE_REQUEST, nextFileRequest)
     }
@@ -173,6 +210,7 @@ class MainActivity : Activity() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (view !== webView) return
                 finishFileChooser(null)
+                completionNotifications.cancelPermissionReply()
                 if (url == "about:blank" && destination != Destination.Idle) return
                 if (!acceptMainNavigation(Uri.parse(url))) view.stopLoading()
             }
@@ -311,9 +349,10 @@ class MainActivity : Activity() {
     }
 
     private fun recoverBrowser(deadView: WebView) {
-        resumePage = lastHarnessPage ?: resumePage
+        resumePage = resumePage ?: lastHarnessPage
         selectFilesAgain = selectFilesAgain || fileSelection != null
         fileSelection = null
+        notificationScriptHandler = null
         resetNavigation()
 
         val oldPopup = popup
@@ -355,6 +394,19 @@ class MainActivity : Activity() {
 
     private fun registerConnectionBridge(harness: Destination.Harness) {
         val origin = "https://${harness.target.host}"
+        WebViewCompat.addWebMessageListener(webView, CompletionNotifications.BRIDGE, setOf(origin)) {
+            view, message, sourceOrigin, isMainFrame, reply ->
+            if (view === webView && isMainFrame && destination == harness &&
+                RemoteWebFlow.sameOrigin(sourceOrigin, harness.target) && message.type == WebMessageCompat.TYPE_STRING
+            ) {
+                val active = activeHarness() == harness &&
+                    view.url?.let { RemoteWebFlow.sameOrigin(Uri.parse(it), harness.target) } == true
+                message.data?.let { completionNotifications.receive(it, harness.target, active, reply::postMessage) }
+            }
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            notificationScriptHandler = WebViewCompat.addDocumentStartJavaScript(webView, notificationScript, setOf(origin))
+        }
         WebViewCompat.addWebMessageListener(webView, CONNECTION_BRIDGE, setOf(origin)) {
             view, message, sourceOrigin, isMainFrame, _ ->
             if (!isMainFrame || message.data != "open" || destination != harness ||
@@ -390,12 +442,16 @@ class MainActivity : Activity() {
         webView.settings.setSupportMultipleWindows(false)
         if (destination is Destination.Harness) {
             WebViewCompat.removeWebMessageListener(webView, CONNECTION_BRIDGE)
+            WebViewCompat.removeWebMessageListener(webView, CompletionNotifications.BRIDGE)
+            notificationScriptHandler?.remove()
+            notificationScriptHandler = null
         }
         resetNavigation()
         webView.stopLoading()
     }
 
     private fun resetNavigation() {
+        completionNotifications.cancelPermissionReply()
         clearTimeout()
         deviceProbe = null
         destination = Destination.Idle
@@ -479,6 +535,7 @@ class MainActivity : Activity() {
                 if (!showingConnectionOptions) {
                     screen.showHarness()
                     webView.evaluateJavascript(connectionMenuScript, null)
+                    if (notificationScriptHandler == null) webView.evaluateJavascript(notificationScript, null)
                 }
                 if (selectFilesAgain) {
                     selectFilesAgain = false
@@ -550,6 +607,7 @@ class MainActivity : Activity() {
     }
 
     private fun signOut() {
+        completionNotifications.signOut()
         resumePage = null
         selectFilesAgain = false
         unload()

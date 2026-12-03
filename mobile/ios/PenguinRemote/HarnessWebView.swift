@@ -31,11 +31,23 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     let webView: WKWebView
     private let focusZoom: HarnessFocusZoom
+    private let notifications: CompletionNotifications
+    private var notificationPage: URL?
+    private lazy var notificationScript: String? = {
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let bundle = Bundle.main
+        #endif
+        guard let url = bundle.url(forResource: "harness-notifications", withExtension: "js") else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }()
     @Published private(set) var screen: Screen = .signIn(nil)
     @Published var loginNotice = false
 
     private var destination: Destination = .idle
     private var pendingNavigation: WKNavigation?
+    private var mainFrameGeneration = 0
     private var loginPageTimeout: Task<Void, Never>?
     private var popup: WKWebView?
     private var popupTimeout: Task<Void, Never>?
@@ -54,7 +66,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         return try? String(contentsOf: url, encoding: .utf8)
     }()
 
-    override init() {
+    init(notifications: CompletionNotifications) {
+        self.notifications = notifications
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -74,6 +87,13 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             contentWorld: .defaultClient,
             name: HarnessFocusZoom.bridge
         )
+        webView.configuration.userContentController.addScriptMessageHandler(
+            BrowserCompletionMessageHandler { [weak self] message in
+                await self?.receiveCompletionMessage(message) ?? "default"
+            },
+            contentWorld: .page,
+            name: CompletionNotifications.bridge
+        )
     }
 
     var showsWebContent: Bool {
@@ -86,6 +106,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     func start() {
         guard !started else { return }
         started = true
+        notifications.openConversation = { [weak self] page in self?.openCompletedConversation(page) }
         webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
             guard let self, case .idle = destination, case .signIn(nil) = screen else { return }
             if cookies.contains(where: { $0.name == "relay_session" && $0.domain == "go.penguin.ooo" }) {
@@ -149,7 +170,39 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         }
     }
 
+    private func receiveCompletionMessage(_ message: WKScriptMessage) async -> String {
+        let origin = message.frameInfo.securityOrigin
+        guard message.webView === webView, message.frameInfo.isMainFrame,
+              let target = activeHarness, let source = message.frameInfo.request.url,
+              RemoteWebFlow.isSameOrigin(source, as: target),
+              origin.protocol == "https", origin.host.lowercased() == target.host?.lowercased(),
+              origin.port == 0 || origin.port == 443,
+              let body = message.body as? String else { return "default" }
+        let generation = mainFrameGeneration
+        return await notifications.receive(body, target: target) {
+            self.mainFrameGeneration == generation && self.activeHarness == target
+        }
+    }
+
+    private func openCompletedConversation(_ page: URL) {
+        notificationPage = page
+        if let target = activeHarness, RemoteWebFlow.isSameOrigin(page, as: target) {
+            if !webView.isLoading, webView.url == page {
+                notificationPage = nil
+            } else {
+                load(page, destination: .harness(target))
+            }
+            return
+        }
+        switch destination {
+        case .devices, .signIn: break
+        case .idle, .harness: connect()
+        }
+    }
+
     func signOut() {
+        notificationPage = nil
+        notifications.signOut()
         unloadPage()
         screen = .loading
         Task {
@@ -161,6 +214,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func stop() {
+        mainFrameGeneration &+= 1
         stopWaitingForLoginPage()
         closePopup()
         focusZoom.reset()
@@ -237,7 +291,9 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                       let tunnel = try RemoteWebFlow.tunnelURL(from: data) else {
                     return showOffline()
                 }
-                load(tunnel, destination: .harness(tunnel))
+                let page = notificationPage.flatMap { RemoteWebFlow.isSameOrigin($0, as: tunnel) ? $0 : nil }
+                if page == nil { notificationPage = nil }
+                load(page ?? tunnel, destination: .harness(tunnel))
             case 401:
                 unloadPage()
                 screen = .signIn(nil)
@@ -428,6 +484,10 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         return true
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if webView === self.webView { mainFrameGeneration &+= 1 }
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         focusZoom.reset()
@@ -455,11 +515,18 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 stopWaitingForLoginPage()
                 gatewaySigningIn = false
                 didOpenHarness = true
+                if pendingNavigation === navigation, let page = notificationPage,
+                   RemoteWebFlow.isSameOrigin(url, as: page), url.path == page.path {
+                    notificationPage = nil
+                }
                 if let connectionMenuScript {
                     webView.evaluateJavaScript(connectionMenuScript, in: nil, in: .defaultClient, completionHandler: nil)
                 }
                 if case .connectionOptions = screen { return }
                 screen = .harness
+                if let notificationScript {
+                    webView.evaluateJavaScript(notificationScript, in: nil, in: .page, completionHandler: nil)
+                }
                 webView.evaluateJavaScript(HarnessFocusZoom.script, in: nil, in: .defaultClient, completionHandler: nil)
             }
         case .idle:
@@ -511,6 +578,20 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private func showConnectionFailure() {
         unloadPage()
         screen = .unavailable(title: "无法连接 Harness", detail: "请检查手机网络和电脑上的远程访问，然后重试。")
+    }
+}
+
+@MainActor
+private final class BrowserCompletionMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
+    private let receive: (WKScriptMessage) async -> String
+
+    init(receive: @escaping (WKScriptMessage) async -> String) {
+        self.receive = receive
+    }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) async -> (Any?, String?) {
+        (await receive(message), nil)
     }
 }
 

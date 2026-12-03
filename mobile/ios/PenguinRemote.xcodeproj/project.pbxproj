@@ -11,6 +11,8 @@
 		010000000000000000000003 /* RemoteWebFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000003 /* RemoteWebFlow.swift */; };
 		010000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000004 /* Assets.xcassets */; };
 		010000000000000000000005 /* connection-menu.js in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000006 /* connection-menu.js */; };
+		010000000000000000000006 /* CompletionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000007 /* CompletionNotifications.swift */; };
+		010000000000000000000007 /* harness-notifications.js in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000008 /* harness-notifications.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -20,6 +22,8 @@
 		020000000000000000000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		020000000000000000000005 /* PenguinRemote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PenguinRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		020000000000000000000006 /* connection-menu.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "connection-menu.js"; path = "Resources/connection-menu.js"; sourceTree = "<group>"; };
+		020000000000000000000007 /* CompletionNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompletionNotifications.swift; sourceTree = "<group>"; };
+		020000000000000000000008 /* harness-notifications.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "harness-notifications.js"; path = "Resources/harness-notifications.js"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -39,6 +43,8 @@
 				020000000000000000000003 /* RemoteWebFlow.swift */,
 				020000000000000000000004 /* Assets.xcassets */,
 				020000000000000000000006 /* connection-menu.js */,
+				020000000000000000000007 /* CompletionNotifications.swift */,
+				020000000000000000000008 /* harness-notifications.js */,
 			);
 			path = PenguinRemote;
 			sourceTree = "<group>";
@@ -68,6 +74,7 @@
 				010000000000000000000001 /* PenguinRemoteApp.swift in Sources */,
 				010000000000000000000002 /* HarnessWebView.swift in Sources */,
 				010000000000000000000003 /* RemoteWebFlow.swift in Sources */,
+				010000000000000000000006 /* CompletionNotifications.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -80,6 +87,7 @@
 			files = (
 				010000000000000000000004 /* Assets.xcassets in Resources */,
 				010000000000000000000005 /* connection-menu.js in Resources */,
+				010000000000000000000007 /* harness-notifications.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

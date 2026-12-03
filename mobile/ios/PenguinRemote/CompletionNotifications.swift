@@ -1,0 +1,121 @@
+import UIKit
+import UserNotifications
+
+@MainActor
+final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    static let bridge = "PenguinRemoteCompletion"
+    nonisolated private static let enabledTag = "penguin-notifications-enabled"
+    private static let taskPrefix = "penguin-task-"
+    private let center = UNUserNotificationCenter.current()
+    private var pendingPage: URL?
+    private var requestingAuthorization = false
+
+    var openConversation: ((URL) -> Void)? {
+        didSet {
+            if let page = pendingPage, let openConversation {
+                pendingPage = nil
+                openConversation(page)
+            }
+        }
+    }
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        center.delegate = self
+        return true
+    }
+
+    func requestAuthorizationIfNeeded() async {
+        guard !requestingAuthorization, UIApplication.shared.applicationState == .active else { return }
+        requestingAuthorization = true
+        defer { requestingAuthorization = false }
+
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .notDetermined,
+              UIApplication.shared.applicationState == .active else { return }
+        _ = try? await center.requestAuthorization(options: [.alert, .sound])
+    }
+
+    func receive(_ message: String, target: URL, isCurrent: () -> Bool) async -> String {
+        guard message.utf8.count <= 512,
+              let data = try? JSONDecoder().decode(Message.self, from: Data(message.utf8)) else { return "default" }
+        switch data.action {
+        case "status", "permission":
+            return await permission()
+        case "notify":
+            if await permission() == "granted", isCurrent(), let tag = data.tag {
+                await show(tag, target: target)
+            }
+        default:
+            break
+        }
+        return "default"
+    }
+
+    private struct Message: Decodable {
+        let action: String
+        let tag: String?
+    }
+
+    private func permission() async -> String {
+        switch await center.notificationSettings().authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            return "granted"
+        case .denied:
+            return "denied"
+        default:
+            return "default"
+        }
+    }
+
+    private func show(_ tag: String, target: URL) async {
+        let content = UNMutableNotificationContent()
+        if tag == Self.enabledTag {
+            content.title = "系统通知已开启"
+            content.body = "Penguin Remote 已获得显示任务提醒的权限。"
+        } else {
+            guard UIApplication.shared.applicationState != .active, tag.hasPrefix(Self.taskPrefix),
+                  let host = target.host else { return }
+            let session = String(tag.dropFirst(Self.taskPrefix.count))
+            guard session.range(of: "^[A-Za-z0-9_-]{1,160}$", options: .regularExpression) != nil else { return }
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = host
+            components.path = "/chat/\(session)"
+            guard let page = components.url else { return }
+            content.title = "任务已结束"
+            content.body = "点击查看 Harness 会话。"
+            content.userInfo = ["harnessPage": page.absoluteString]
+        }
+        content.sound = .default
+        center.removeDeliveredNotifications(withIdentifiers: [tag])
+        try? await center.add(UNNotificationRequest(identifier: tag, content: content, trigger: nil))
+    }
+
+    func signOut() {
+        pendingPage = nil
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        notification.request.identifier == Self.enabledTag ? [.banner, .list] : []
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let address = response.notification.request.content.userInfo["harnessPage"] as? String,
+              let page = URL(string: address) else { return }
+        await open(page)
+    }
+
+    private func open(_ page: URL) {
+        if let openConversation {
+            openConversation(page)
+        } else {
+            pendingPage = page
+        }
+    }
+}
