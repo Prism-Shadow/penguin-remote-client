@@ -1,0 +1,37 @@
+name: iOS unsigned simulator build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile/ios
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Build release app for iOS Simulator
+        run: |
+          xcodebuild -version
+          xcodebuild -project PenguinRemote.xcodeproj -scheme PenguinRemote \
+            -configuration Release -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/PenguinRemoteDerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Package and verify simulator app
+        run: |
+          app="$RUNNER_TEMP/PenguinRemoteDerivedData/Build/Products/Release-iphonesimulator/PenguinRemote.app"
+          archive="$RUNNER_TEMP/PenguinRemote-iOS-Simulator.zip"
+          test -d "$app"
+          ditto -c -k --keepParent "$app" "$archive"
+          unzip -tq "$archive"
+          stat -f '%N (%z bytes)' "$archive"
