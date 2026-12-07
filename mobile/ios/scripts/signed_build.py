@@ -246,6 +246,28 @@ def verify_executable(executable):
                 f"Each exported Mach-O slice must use iOS SDK {MIN_DISTRIBUTION_MAJOR} or later.")
 
 
+def verify_app_icon(app, info):
+    icons = info.get("CFBundleIcons", {})
+    primary = icons.get("CFBundlePrimaryIcon", {}) if isinstance(icons, dict) else {}
+    require(isinstance(primary, dict) and primary.get("CFBundleIconName") == "AppIcon",
+            "The exported IPA does not declare AppIcon as its primary icon.")
+    catalog = app / "Assets.car"
+    require(catalog.is_file() and catalog.stat().st_size > 0,
+            "The exported IPA is missing the compiled asset catalog.")
+    icon_names = primary.get("CFBundleIconFiles")
+    require(isinstance(icon_names, list) and icon_names and all(
+        isinstance(name, str) and re.fullmatch(r"AppIcon[A-Za-z0-9_-]*(?:\.png)?", name)
+        for name in icon_names
+    ), "The exported IPA does not list any compiled AppIcon files.")
+    for name in icon_names:
+        stem = Path(name).stem
+        candidates = [app / f"{stem}{scale}.png" for scale in ("", "@2x", "@3x")]
+        require(any(path.is_file() and path.stat().st_size > 0 for path in candidates),
+                f"The exported IPA is missing its declared icon file {stem}.")
+    print("Verified AppIcon in the exported IPA: primary icon metadata, compiled catalog, and bundled PNG files.",
+          flush=True)
+
+
 def verify_ipa(ipa, temp, profile_data, app_id, certificate, build_number):
     unpacked = temp / "unpacked"
     run_tool("Validate IPA ZIP integrity", "unzip", "-tq", ipa)
@@ -257,6 +279,7 @@ def verify_ipa(ipa, temp, profile_data, app_id, certificate, build_number):
 
     info = read_plist((app / "Info.plist").read_bytes(), "Exported Info.plist")
     require(info.get("CFBundleIdentifier") == BUNDLE_ID, "The exported Info.plist Bundle ID does not match.")
+    verify_app_icon(app, info)
     require(info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"] and info.get("DTPlatformName") == "iphoneos",
             "The exported Info.plist must identify the iPhoneOS device platform.")
     sdk_name = re.fullmatch(r"iphoneos([0-9]+)(?:\.[0-9]+)*", str(info.get("DTSDKName", "")))
@@ -347,7 +370,7 @@ def main():
     print(f"SHA-256: {digest.hexdigest()}")
     print(f"Version {version} (build {build})")
     print(f"Verification passed: ZIP, iOS device platform and SDK, {BUNDLE_ID}, team {TEAM_ID}, "
-          "strict code signature, leaf certificate SHA-256, entitlements, and embedded profile.")
+          "AppIcon, strict code signature, leaf certificate SHA-256, entitlements, and embedded profile.")
     print(f"Runner-local IPA: {final_ipa}")
 
     github_output = os.environ.get("GITHUB_OUTPUT")
