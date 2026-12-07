@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Penguin Remote</string>
+    <string name="auth_center_language">zh-CN</string>
     <string name="tagline">从手机继续使用你电脑上的 Harness。</string>
     <string name="sign_in">登录 Penguin Go</string>
     <string name="sign_out">退出登录</string>

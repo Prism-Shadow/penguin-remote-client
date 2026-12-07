@@ -55,6 +55,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     })
 
     private var destination: Destination = .idle
+    private var pendingLanguageSync: UUID?
     private var pendingNavigation: WKNavigation?
     private var mainFrameGeneration = 0
     private var loginPageTimeout: Task<Void, Never>?
@@ -217,15 +218,20 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         unloadPage()
         screen = .loading
         Task {
-            await webView.configuration.websiteDataStore.removeData(
+            let dataStore = webView.configuration.websiteDataStore
+            let cookies = await dataStore.httpCookieStore.allCookies()
+            let savedLanguage = cookies.first(where: RemoteWebFlow.isSavedAuthCenterLanguageCookie)
+            await dataStore.removeData(
                 ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast
             )
+            if let savedLanguage { await dataStore.httpCookieStore.setCookie(savedLanguage) }
             screen = .signIn(nil)
         }
     }
 
     private func stop() {
         downloadBusy = false
+        pendingLanguageSync = nil
         mainFrameGeneration &+= 1
         stopWaitingForLoginPage()
         closePopup()
@@ -248,7 +254,35 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         if case .harness(let target) = destination { downloads.prepare(for: target) }
         didOpenHarness = false
         screen = .loading
-        pendingNavigation = webView.load(URLRequest(url: url, timeoutInterval: timeoutInterval))
+        let request = URLRequest(url: url, timeoutInterval: timeoutInterval)
+        switch destination {
+        case .devices, .signIn:
+            guard let cookie = RemoteWebFlow.authCenterLanguageCookie(String(localized: "auth_center_language")) else {
+                pendingNavigation = webView.load(request)
+                return
+            }
+            let sync = UUID()
+            pendingLanguageSync = sync
+            let store = webView.configuration.websiteDataStore.httpCookieStore
+            store.getAllCookies { [weak self] cookies in
+                guard let self, pendingLanguageSync == sync else { return }
+                if cookies.contains(where: RemoteWebFlow.isSavedAuthCenterLanguageCookie) {
+                    finishLanguageSync(sync, request: request)
+                } else {
+                    store.setCookie(cookie) { [weak self] in
+                        self?.finishLanguageSync(sync, request: request)
+                    }
+                }
+            }
+        case .idle, .harness:
+            pendingNavigation = webView.load(request)
+        }
+    }
+
+    private func finishLanguageSync(_ sync: UUID, request: URLRequest) {
+        guard pendingLanguageSync == sync else { return }
+        pendingLanguageSync = nil
+        pendingNavigation = webView.load(request)
     }
 
     private func waitForLoginPage() {

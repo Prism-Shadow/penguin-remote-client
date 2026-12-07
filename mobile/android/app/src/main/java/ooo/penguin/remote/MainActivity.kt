@@ -30,6 +30,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.webkit.CookieManagerCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
@@ -66,6 +67,7 @@ class MainActivity : Activity() {
     private var downloadScriptHandler: ScriptHandler? = null
     private val preferences by lazy { getSharedPreferences("remote", MODE_PRIVATE) }
     private var destination: Destination = Destination.Idle
+    private var pendingLanguageSync: Any? = null
     private var mainPage: Uri? = null
     private var lastHarnessPage: Uri? = null
     private var resumePage: Uri? = null
@@ -478,7 +480,33 @@ class MainActivity : Activity() {
         mainPage = Uri.parse(url)
         if (target is Destination.Harness) registerConnectionBridge(target)
         waitForPage(target == Destination.SignIn)
-        webView.loadUrl(url)
+        val cookies = CookieManager.getInstance()
+        if ((target == Destination.SignIn || target == Destination.Devices) && authCenterLanguagePreference(cookies) == null) {
+            val sync = Any()
+            pendingLanguageSync = sync
+            cookies.setCookie(
+                RemoteWebFlow.AUTH_CENTER_ORIGIN,
+                RemoteWebFlow.authCenterLanguageCookie(getString(R.string.auth_center_language)),
+            ) {
+                if (pendingLanguageSync === sync) {
+                    pendingLanguageSync = null
+                    webView.loadUrl(url)
+                }
+            }
+        } else {
+            webView.loadUrl(url)
+        }
+    }
+
+    private fun authCenterLanguagePreference(cookies: CookieManager): String? {
+        val origin = RemoteWebFlow.AUTH_CENTER_ORIGIN
+        return if (WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) {
+            CookieManagerCompat.getCookieInfo(cookies, origin)
+                .firstOrNull(RemoteWebFlow::isSavedAuthCenterLanguageCookie)
+        } else {
+            // Older WebViews only expose name/value pairs. Preserve a possible manual choice.
+            cookies.getCookie(origin)?.split(';')?.firstOrNull(RemoteWebFlow::isAuthCenterLanguageCookie)
+        }
     }
 
     private fun registerConnectionBridge(harness: Destination.Harness) {
@@ -557,6 +585,7 @@ class MainActivity : Activity() {
     }
 
     private fun resetNavigation() {
+        pendingLanguageSync = null
         completionNotifications.cancelPermissionReply()
         cancelMicrophoneRequest()
         clearTimeout()
@@ -722,10 +751,30 @@ class MainActivity : Activity() {
         unload()
         screen.progress(false) {}
         preferences.edit().remove(SESSION_HINT).apply()
-        CookieManager.getInstance().removeAllCookies {
-            CookieManager.getInstance().flush()
-            android.webkit.WebStorage.getInstance().deleteAllData()
-            if (!isDestroyed) showSignIn()
+        val cookies = CookieManager.getInstance()
+        fun clearCookiesAndRestoreLanguage(languageCookie: String?) {
+            cookies.removeAllCookies {
+                android.webkit.WebStorage.getInstance().deleteAllData()
+                fun finishSignOut() {
+                    cookies.flush()
+                    if (!isDestroyed) showSignIn()
+                }
+                if (languageCookie == null) finishSignOut()
+                else cookies.setCookie(RemoteWebFlow.AUTH_CENTER_ORIGIN, languageCookie) { finishSignOut() }
+            }
+        }
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) {
+            clearCookiesAndRestoreLanguage(
+                authCenterLanguagePreference(cookies)?.let(RemoteWebFlow::restoreAuthCenterLanguageCookie),
+            )
+        } else {
+            // After dropping session cookies, any remaining language value was saved by Auth Center.
+            cookies.removeSessionCookies {
+                clearCookiesAndRestoreLanguage(
+                    authCenterLanguagePreference(cookies)?.let(RemoteWebFlow::restoreLegacyAuthCenterLanguageCookie),
+                )
+            }
         }
         webView.clearHistory()
     }

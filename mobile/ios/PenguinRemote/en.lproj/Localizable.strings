@@ -1,4 +1,5 @@
 "app_name" = "Penguin Remote";
+"auth_center_language" = "en";
 "tagline" = "Your desktop Harness, on your phone.";
 "sign_in" = "Sign in to Penguin Go";
 "sign_out" = "Sign out";

@@ -1,4 +1,5 @@
 "app_name" = "Penguin Remote";
+"auth_center_language" = "zh-CN";
 "tagline" = "从手机继续使用你电脑上的 Harness。";
 "sign_in" = "登录 Penguin Go";
 "sign_out" = "退出登录";

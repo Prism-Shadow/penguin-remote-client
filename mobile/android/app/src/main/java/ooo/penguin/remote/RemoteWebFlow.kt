@@ -6,13 +6,47 @@ import java.net.URI
 
 internal object RemoteWebFlow {
     const val GO_ORIGIN = "https://go.penguin.ooo"
+    private const val AUTH_CENTER_HOST = "qying.site"
+    private const val AUTH_CENTER_LANGUAGE_MAX_AGE = 365 * 24 * 60 * 60
+    const val AUTH_CENTER_ORIGIN = "https://$AUTH_CENTER_HOST/"
     const val LANDING_URL = "$GO_ORIGIN/?page=remote"
     const val LOGIN_BRIDGE = "PenguinRemoteResult"
     val loginUrl: String = Uri.parse("$GO_ORIGIN/api/auth/oauth/login").buildUpon()
         .appendQueryParameter("return_to", "/?page=remote")
         .build().toString()
 
-    private val loginHosts = setOf("qying.site", "github.com", "watcha.cn", "www.watcha.cn")
+    private val loginHosts = setOf(AUTH_CENTER_HOST, "github.com", "watcha.cn", "www.watcha.cn")
+
+    fun authCenterLanguageCookie(locale: String): String {
+        val language = if (locale == "zh-CN") "zh-CN" else "en"
+        return "auth_language=$language; Path=/; Secure; HttpOnly; SameSite=Lax"
+    }
+
+    private val authCenterLanguageCookies = setOf("auth_language=en", "auth_language=zh-CN")
+
+    fun isAuthCenterLanguageCookie(cookie: String): Boolean =
+        cookie.substringBefore(';').trim() in authCenterLanguageCookies
+
+    fun isSavedAuthCenterLanguageCookie(cookie: String): Boolean =
+        isAuthCenterLanguageCookie(cookie) && cookie.substringAfter(';', "").split(';').any { attribute ->
+            val name = attribute.substringBefore('=').trim()
+            name.equals("Expires", ignoreCase = true) || name.equals("Max-Age", ignoreCase = true)
+        }
+
+    fun restoreAuthCenterLanguageCookie(cookie: String): String {
+        val language = cookie.substringBefore(';').substringAfter('=').trim()
+        val attributes = cookie.substringAfter(';', "").split(';').map(String::trim)
+        val expiry = attributes.firstOrNull { it.startsWith("Expires=", ignoreCase = true) }
+            ?: attributes.firstOrNull { it.startsWith("Max-Age=", ignoreCase = true) }
+        // Keep the replacement host-only even if the WebView includes a Domain attribute in cookie info.
+        return authCenterLanguageCookie(language) + (expiry?.let { "; $it" } ?: "")
+    }
+
+    fun restoreLegacyAuthCenterLanguageCookie(cookie: String): String {
+        val language = cookie.substringAfter('=').trim()
+        // Use Auth Center's preference lifetime when the WebView cannot report the original expiry.
+        return authCenterLanguageCookie(language) + "; Max-Age=$AUTH_CENTER_LANGUAGE_MAX_AGE"
+    }
 
     fun isGo(url: Uri) = httpsHost(url) == "go.penguin.ooo"
 

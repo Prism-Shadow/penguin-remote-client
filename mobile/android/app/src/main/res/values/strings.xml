@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Penguin Remote</string>
+    <string name="auth_center_language">en</string>
     <string name="tagline">Your desktop Harness, on your phone.</string>
     <string name="sign_in">Sign in to Penguin Go</string>
     <string name="sign_out">Sign out</string>
