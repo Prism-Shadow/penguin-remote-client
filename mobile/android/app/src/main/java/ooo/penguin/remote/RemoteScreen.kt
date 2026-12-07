@@ -5,6 +5,7 @@ import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.Layout
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -19,20 +20,23 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
+import kotlin.math.ceil
 
 internal class RemoteScreen(
     private val activity: Activity,
     private val webView: WebView,
 ) {
     private val root = column()
-    private val bar = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
+    private val bar = FrameLayout(activity).apply {
+        minimumHeight = dp(52)
+    }
     private val body = FrameLayout(activity)
     private val overlay = FrameLayout(activity)
 
     init {
         root.setBackgroundColor(activity.getColor(R.color.penguin_canvas))
         bar.setBackgroundColor(activity.getColor(R.color.penguin_surface))
-        root.addView(bar, LinearLayout.LayoutParams(MATCH, dp(52)))
+        root.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
         root.addView(body, LinearLayout.LayoutParams(MATCH, 0, 1f))
         body.addView(webView, FrameLayout.LayoutParams(MATCH, MATCH))
         body.addView(overlay, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -54,13 +58,32 @@ internal class RemoteScreen(
     }
 
     fun signIn(message: Int?, action: () -> Unit) {
-        val content = showPanel()
+        val title = heading(R.string.app_name, prominent = true).apply { gravity = Gravity.CENTER }
+        val tagline = label(R.string.tagline).apply { gravity = Gravity.CENTER }
+        val compactPanelWidth = dp(360) - 2 * dimension(R.dimen.penguin_space_6)
+        var compactTypography: Boolean? = null
+        val content = showPanel { panelWidth ->
+            val compact = panelWidth < compactPanelWidth
+            if (compact != compactTypography) {
+                compactTypography = compact
+                title.setSizeResource(if (compact) R.dimen.penguin_section_title else R.dimen.penguin_title)
+                title.letterSpacing = if (compact) -0.025f else -0.03f
+                tagline.setSizeResource(if (compact) R.dimen.penguin_small else R.dimen.penguin_body)
+                val lineHeight = if (compact) R.dimen.penguin_small_line_height else R.dimen.penguin_body_line_height
+                tagline.setLineHeight(dimension(lineHeight))
+            }
+        }
         val image = ImageView(activity).apply { setImageResource(R.drawable.penguin_remote) }
-        content.addView(image, LinearLayout.LayoutParams(dp(64), dp(64)))
-        content.addView(heading(R.string.app_name, prominent = true), marginTop(R.dimen.penguin_space_4))
-        content.addView(label(R.string.tagline), marginTop(R.dimen.penguin_space_2))
+        val logoSize = dp(104)
+        val logoLayout = LinearLayout.LayoutParams(logoSize, logoSize).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        content.addView(image, logoLayout)
+        content.addView(title, marginTop(R.dimen.penguin_space_4))
+        content.addView(tagline, marginTop(R.dimen.penguin_space_2))
         if (message != null) {
             val notice = label(message, R.dimen.penguin_small, R.color.penguin_danger_foreground).apply {
+                gravity = Gravity.CENTER
                 background = shape(R.color.penguin_danger_surface, R.dimen.penguin_notice_radius)
                 val inset = dimension(R.dimen.penguin_space_3)
                 setPadding(inset, inset, inset, inset)
@@ -108,7 +131,8 @@ internal class RemoteScreen(
 
     fun connectionOptions(resume: () -> Unit, reconnect: () -> Unit, signOut: () -> Unit) {
         val content = showPanel()
-        content.addView(heading(R.string.connection_options))
+        val title = heading(R.string.connection_options).apply { gravity = Gravity.CENTER }
+        content.addView(title)
         content.addView(button(R.string.resume_harness, ButtonVariant.PRIMARY, resume), marginTop(R.dimen.penguin_space_5))
         content.addView(button(R.string.reconnect, ButtonVariant.SECONDARY, reconnect), marginTop(R.dimen.penguin_space_2))
         content.addView(button(R.string.sign_out, ButtonVariant.DANGER, signOut), marginTop(R.dimen.penguin_space_2))
@@ -117,13 +141,43 @@ internal class RemoteScreen(
     private fun showLoginHeader(cancel: () -> Unit) {
         bar.visibility = View.VISIBLE
         bar.removeAllViews()
-        bar.addView(button(R.string.cancel, ButtonVariant.GHOST, cancel), LinearLayout.LayoutParams(dp(72), MATCH))
+        val horizontalPadding = dimension(R.dimen.penguin_space_2)
+        val cancelButton = button(R.string.cancel, ButtonVariant.GHOST, cancel).apply {
+            setPadding(horizontalPadding, paddingTop, horizontalPadding, paddingBottom)
+        }
+        val cancelTextWidth = ceil(Layout.getDesiredWidth(cancelButton.text, cancelButton.paint)).toInt()
+        val sideWidth = maxOf(dp(72), cancelTextWidth + 2 * horizontalPadding)
         val title = label(R.string.sign_in, color = R.color.penguin_foreground).apply {
             typeface = mediumTypeface
             gravity = Gravity.CENTER
         }
-        bar.addView(title, LinearLayout.LayoutParams(0, MATCH, 1f))
-        bar.addView(Space(activity), LinearLayout.LayoutParams(dp(72), MATCH))
+        val minTitleWidth = ceil(Layout.getDesiredWidth(title.text, title.paint) / 2).toInt()
+        val spacer = Space(activity)
+        val header = object : LinearLayout(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val stacked = MeasureSpec.getSize(widthMeasureSpec) - 2 * sideWidth < minTitleWidth
+                if (stacked != (orientation == VERTICAL)) {
+                    orientation = if (stacked) VERTICAL else HORIZONTAL
+                    title.layoutParams = if (stacked) {
+                        LayoutParams(MATCH, WRAP).apply {
+                            setMargins(horizontalPadding, 0, horizontalPadding, horizontalPadding)
+                        }
+                    } else {
+                        LayoutParams(0, WRAP, 1f)
+                    }
+                    spacer.visibility = if (stacked) View.GONE else View.VISIBLE
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(cancelButton, LinearLayout.LayoutParams(sideWidth, WRAP).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            })
+            addView(title, LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(spacer, LinearLayout.LayoutParams(sideWidth, 0))
+        }
+        bar.addView(header, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER_VERTICAL))
     }
 
     private fun showPage() {
@@ -131,7 +185,7 @@ internal class RemoteScreen(
         webView.visibility = View.VISIBLE
     }
 
-    private fun showPanel(): LinearLayout {
+    private fun showPanel(configureForWidth: ((Int) -> Unit)? = null): LinearLayout {
         bar.visibility = View.GONE
         webView.visibility = View.INVISIBLE
         overlay.visibility = View.VISIBLE
@@ -139,12 +193,14 @@ internal class RemoteScreen(
         val scroll = ScrollView(activity).apply { isFillViewport = true }
         val inset = dimension(R.dimen.penguin_space_6)
         val center = FrameLayout(activity).apply { setPadding(inset, inset, inset, inset) }
-        val content = column()
-        val width = minOf(
-            dimension(R.dimen.penguin_panel_max_width),
-            (dp(activity.resources.configuration.screenWidthDp) - 2 * inset).coerceAtLeast(1)
-        )
-        center.addView(content, FrameLayout.LayoutParams(width, WRAP, Gravity.CENTER))
+        val content = object : LinearLayout(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val width = minOf(MeasureSpec.getSize(widthMeasureSpec), dimension(R.dimen.penguin_panel_max_width))
+                configureForWidth?.invoke(width)
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
+            }
+        }.apply { orientation = LinearLayout.VERTICAL }
+        center.addView(content, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
         scroll.addView(center, FrameLayout.LayoutParams(MATCH, WRAP))
         overlay.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
         return content
@@ -156,9 +212,13 @@ internal class RemoteScreen(
 
     private fun label(id: Int, size: Int = R.dimen.penguin_body, color: Int = R.color.penguin_muted) = TextView(activity).apply {
         setText(id)
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, activity.resources.getDimension(size))
+        setSizeResource(size)
         setTextColor(activity.getColor(color))
         if (size == R.dimen.penguin_body) setLineHeight(dimension(R.dimen.penguin_body_line_height))
+    }
+
+    private fun TextView.setSizeResource(size: Int) {
+        setTextSize(TypedValue.COMPLEX_UNIT_PX, activity.resources.getDimension(size))
     }
 
     private fun heading(id: Int, prominent: Boolean = false) = label(

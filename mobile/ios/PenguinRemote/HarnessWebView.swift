@@ -14,12 +14,12 @@ struct HarnessWebView: UIViewRepresentable {
 final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     enum Screen {
         case loading
-        case signIn(String?)
+        case signIn(LocalizedStringKey?)
         case openingLogin
         case webLogin
         case harness
         case connectionOptions
-        case unavailable(title: String, detail: String)
+        case unavailable(title: LocalizedStringKey, detail: LocalizedStringKey)
     }
 
     private enum Destination {
@@ -260,7 +260,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             } catch {
                 return
             }
-            self?.showLoginFailure(message: "登录页面加载超时，请重试。")
+            self?.showLoginFailure(message: "login_timeout")
         }
     }
 
@@ -584,7 +584,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         if canShowLogin { showLoginFailure() } else { showConnectionFailure() }
     }
 
-    private func showLoginFailure(message: String = "登录未完成，请重试。") {
+    private func showLoginFailure(message: LocalizedStringKey = "login_failed") {
         unloadPage()
         screen = .signIn(message)
     }
@@ -596,17 +596,17 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     private func showOffline() {
         unloadPage()
-        screen = .unavailable(title: "没有可用的远程链接", detail: "请在电脑上的 Penguin Remote 打开远程访问，然后重试。")
+        screen = .unavailable(title: "no_tunnel", detail: "no_tunnel_detail")
     }
 
     private func showAccessDenied() {
         unloadPage()
-        screen = .unavailable(title: "暂时无法使用远程访问", detail: "请在 Penguin Go 检查当前账号的 Remote 权限和订阅。")
+        screen = .unavailable(title: "access_denied", detail: "access_denied_detail")
     }
 
     private func showConnectionFailure() {
         unloadPage()
-        screen = .unavailable(title: "无法连接 Harness", detail: "请检查手机网络和电脑上的远程访问，然后重试。")
+        screen = .unavailable(title: "connection_failed", detail: "connection_failed_detail")
     }
 }
 

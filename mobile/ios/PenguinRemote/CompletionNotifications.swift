@@ -71,8 +71,8 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
     private func show(_ tag: String, target: URL) async {
         let content = UNMutableNotificationContent()
         if tag == Self.enabledTag {
-            content.title = "系统通知已开启"
-            content.body = "Penguin Remote 已获得显示任务提醒的权限。"
+            content.title = String(localized: "notifications_enabled")
+            content.body = String(localized: "notifications_enabled_detail")
         } else {
             guard UIApplication.shared.applicationState != .active, tag.hasPrefix(Self.taskPrefix),
                   let host = target.host else { return }
@@ -83,8 +83,8 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
             components.host = host
             components.path = "/chat/\(session)"
             guard let page = components.url else { return }
-            content.title = "任务已结束"
-            content.body = "点击查看 Harness 会话。"
+            content.title = String(localized: "task_completed")
+            content.body = String(localized: "task_completed_detail")
             content.userInfo = ["harnessPage": page.absoluteString]
         }
         content.sound = .default
