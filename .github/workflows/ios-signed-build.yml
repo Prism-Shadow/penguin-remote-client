@@ -2,6 +2,15 @@ name: iOS signed device build
 
 on:
   workflow_dispatch:
+    inputs:
+      upload_to_app_store_connect:
+        description: Upload the verified IPA to App Store Connect (main only)
+        type: boolean
+        default: false
+      build_number:
+        description: Positive integer required for upload. Use a number higher than the last uploaded build.
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -11,6 +20,8 @@ jobs:
     environment: ios-signing
     runs-on: macos-15
     timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     defaults:
       run:
         shell: bash
@@ -21,9 +32,22 @@ jobs:
           persist-credentials: false
 
       - name: Archive, export, and verify the signed iOS IPA
+        id: signed_ipa
         env:
-          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+          UPLOAD_TO_APP_STORE_CONNECT: ${{ inputs.upload_to_app_store_connect }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
           IOS_DISTRIBUTION_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_P12_BASE64 }}
           IOS_DISTRIBUTION_P12_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_P12_PASSWORD }}
           IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
         run: exec python3 scripts/signed_build.py
+
+      - name: Upload verified iOS IPA to App Store Connect
+        if: ${{ success() && inputs.upload_to_app_store_connect && github.ref == 'refs/heads/main' }}
+        env:
+          VERIFIED_IPA_PATH: ${{ steps.signed_ipa.outputs.ipa_path }}
+          VERIFIED_IPA_VERSION: ${{ steps.signed_ipa.outputs.version }}
+          VERIFIED_IPA_BUILD_NUMBER: ${{ steps.signed_ipa.outputs.build_number }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ASC_API_PRIVATE_KEY_BASE64: ${{ secrets.ASC_API_PRIVATE_KEY_BASE64 }}
+        run: exec python3 -B scripts/upload_app_store_connect.py
