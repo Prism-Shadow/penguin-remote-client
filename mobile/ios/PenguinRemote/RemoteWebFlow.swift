@@ -3,6 +3,7 @@ import Foundation
 enum RemoteWebFlow {
     static let goOrigin = "https://go.penguin.ooo"
     static let devicesPath = "/api/remote/devices"
+    private static let authCenterHost = "qying.site"
     private static let landingPath = "/?page=remote"
     static let landingURL = URL(string: goOrigin + landingPath)!
 
@@ -10,6 +11,20 @@ enum RemoteWebFlow {
         var parts = URLComponents(string: goOrigin + "/api/auth/oauth/login")!
         parts.queryItems = [URLQueryItem(name: "return_to", value: landingPath)]
         return parts.url!
+    }
+
+    static func authCenterLanguageCookie(_ locale: String) -> HTTPCookie? {
+        let language = locale == "zh-CN" ? "zh-CN" : "en"
+        let origin = URL(string: "https://\(authCenterHost)/")!
+        let value = "auth_language=\(language); Path=/; Secure; HttpOnly; SameSite=Lax"
+        return HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": value], for: origin).first
+    }
+
+    static func isSavedAuthCenterLanguageCookie(_ cookie: HTTPCookie) -> Bool {
+        cookie.name == "auth_language" &&
+            (cookie.domain == authCenterHost || cookie.domain == "." + authCenterHost) &&
+            cookie.path == "/" && cookie.expiresDate != nil &&
+            (cookie.value == "en" || cookie.value == "zh-CN")
     }
 
     static func isGo(_ url: URL) -> Bool {
@@ -30,7 +45,7 @@ enum RemoteWebFlow {
         guard isHTTPS(url) else { return false }
         if isGo(url) { return url.path.hasPrefix("/api/auth/oauth/") }
         switch url.host?.lowercased() {
-        case "qying.site", "github.com", "watcha.cn", "www.watcha.cn":
+        case authCenterHost, "github.com", "watcha.cn", "www.watcha.cn":
             return true
         default:
             return false

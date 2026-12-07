@@ -15,6 +15,8 @@
 		010000000000000000000007 /* harness-notifications.js in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000008 /* harness-notifications.js */; };
 		010000000000000000000008 /* HarnessDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000009 /* HarnessDownload.swift */; };
 		010000000000000000000009 /* harness-download.js in Resources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000000A /* harness-download.js */; };
+		01000000000000000000000A /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000001 /* Localizable.strings */; };
+		01000000000000000000000B /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000002 /* InfoPlist.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -28,6 +30,10 @@
 		020000000000000000000008 /* harness-notifications.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "harness-notifications.js"; path = "Resources/harness-notifications.js"; sourceTree = "<group>"; };
 		020000000000000000000009 /* HarnessDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarnessDownload.swift; sourceTree = "<group>"; };
 		02000000000000000000000A /* harness-download.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "harness-download.js"; path = "Resources/harness-download.js"; sourceTree = "<group>"; };
+		02000000000000000000000B /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = "en.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		02000000000000000000000C /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		02000000000000000000000D /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = "en.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		02000000000000000000000E /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -51,6 +57,8 @@
 				020000000000000000000008 /* harness-notifications.js */,
 				020000000000000000000009 /* HarnessDownload.swift */,
 				02000000000000000000000A /* harness-download.js */,
+				0A0000000000000000000001 /* Localizable.strings */,
+				0A0000000000000000000002 /* InfoPlist.strings */,
 			);
 			path = PenguinRemote;
 			sourceTree = "<group>";
@@ -96,6 +104,8 @@
 				010000000000000000000005 /* connection-menu.js in Resources */,
 				010000000000000000000007 /* harness-notifications.js in Resources */,
 				010000000000000000000009 /* harness-download.js in Resources */,
+				01000000000000000000000A /* Localizable.strings in Resources */,
+				01000000000000000000000B /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -129,9 +139,9 @@
 			};
 			buildConfigurationList = 080000000000000000000001 /* Project configuration list */;
 			compatibilityVersion = "Xcode 14.0";
-			developmentRegion = "zh-Hans";
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
-			knownRegions = ("zh-Hans", Base);
+			knownRegions = (en, "zh-Hans", Base);
 			mainGroup = 030000000000000000000001;
 			productRefGroup = 030000000000000000000003 /* Products */;
 			projectDirPath = "";
@@ -139,6 +149,27 @@
 			targets = (050000000000000000000001 /* PenguinRemote */,);
 		};
 /* End PBXProject section */
+
+/* Begin PBXVariantGroup section */
+		0A0000000000000000000001 /* Localizable.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				02000000000000000000000B /* en */,
+				02000000000000000000000C /* zh-Hans */,
+			);
+			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+		0A0000000000000000000002 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				02000000000000000000000D /* en */,
+				02000000000000000000000E /* zh-Hans */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		070000000000000000000001 /* Debug */ = {
@@ -169,7 +200,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Penguin Remote";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于在PenguinHarness 聊天中录音并转写成文字。";
+			INFOPLIST_KEY_NSMicrophoneUsageDescription = "Penguin Harness uses the microphone to record and transcribe audio in chat.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				MARKETING_VERSION = 0.1.0;
@@ -188,7 +219,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Penguin Remote";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于在PenguinHarness 聊天中录音并转写成文字。";
+			INFOPLIST_KEY_NSMicrophoneUsageDescription = "Penguin Harness uses the microphone to record and transcribe audio in chat.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				MARKETING_VERSION = 0.1.0;

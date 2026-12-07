@@ -29,6 +29,7 @@ private struct RemoteHome: View {
     @ScaledMetric(relativeTo: .largeTitle) private var appTitleSize = 36.0
     @ScaledMetric(relativeTo: .title) private var sectionTitleSize = 28.0
     @ScaledMetric(relativeTo: .body) private var bodySize = 15.0
+    @ScaledMetric(relativeTo: .body) private var smallTextSize = 13.0
     private var colors: FrostPalette { colorScheme == .dark ? .dark : .light }
 
     private static let remoteMark: Image = {
@@ -65,7 +66,7 @@ private struct RemoteHome: View {
         .tint(colors.accent)
         .overlay(alignment: .bottom) {
             if browser.downloadBusy {
-                Text("已有文件正在下载或保存，请稍后再试。")
+                Text("download_busy")
                     .font(.footnote)
                     .padding(12)
                     .background(.regularMaterial, in: Capsule())
@@ -78,13 +79,13 @@ private struct RemoteHome: View {
             }
         }
         .onAppear { browser.start() }
-        .alert("无法在 App 内打开此登录方式", isPresented: $browser.loginNotice) {
-            Button("返回") {}
+        .alert("unsupported_login_title", isPresented: $browser.loginNotice) {
+            Button("back") {}
         } message: {
-            Text("请使用 Penguin Go 登录页支持的手机号、邮箱或密码登录。")
+            Text("unsupported_login")
         }
-        .alert("无法下载或保存文件，请重试。", isPresented: $browser.downloadFailed) {
-            Button("好") {}
+        .alert("download_failed", isPresented: $browser.downloadFailed) {
+            Button("ok") {}
         }
     }
 
@@ -102,11 +103,11 @@ private struct RemoteHome: View {
 
     private var loginHeader: some View {
         HStack(spacing: 0) {
-            Button("取消", action: browser.cancelSignIn)
+            Button("cancel", action: browser.cancelSignIn)
                 .buttonStyle(.plain)
                 .frame(minWidth: 72, maxWidth: 72, minHeight: 48)
                 .foregroundStyle(colors.muted)
-            Text("登录 Penguin Go")
+            Text("sign_in")
                 .fontWeight(.medium)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
@@ -122,51 +123,61 @@ private struct RemoteHome: View {
     private var overlay: some View {
         switch browser.screen {
         case .loading:
-            progress("正在连接")
+            progress("connecting")
         case .openingLogin:
-            progress("正在打开登录")
+            progress("opening_login")
         case .signIn(let message):
-            nativePage {
-                Self.remoteMark
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 64, height: 64)
-                    .accessibilityHidden(true)
-                    .padding(.bottom, 18)
-                heading("Penguin Remote", size: appTitleSize, tracking: -appTitleSize * 0.03)
-                description("从手机继续使用你电脑上的 Harness。")
-                    .padding(.top, 9)
-                if let message {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(colors.danger)
-                        .padding(13.5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(colors.dangerSurface, in: RoundedRectangle(cornerRadius: 12))
-                        .padding(.top, 13.5)
-                }
-                Button("登录 Penguin Go", action: browser.signIn)
-                    .buttonStyle(FrostButtonStyle(variant: .primary, colors: colors, fontSize: bodySize))
-                    .padding(.top, 22.5)
-            }
+            signInPage(message: message)
         case .connectionOptions:
-            nativePage {
-                heading("连接选项")
-                nativeActions(primaryTitle: "继续使用 Harness", primaryAction: browser.resumeHarness,
+            nativePage(alignment: .center) {
+                heading("connection_options")
+                nativeActions(primaryTitle: "resume_harness", primaryAction: browser.resumeHarness,
                               showReconnect: true)
             }
+            .multilineTextAlignment(.center)
         case .unavailable(let title, let detail):
             nativePage {
                 heading(title)
                 description(detail).padding(.top, 9)
-                nativeActions(primaryTitle: "重试", primaryAction: browser.connect, showReconnect: false)
+                nativeActions(primaryTitle: "retry", primaryAction: browser.connect, showReconnect: false)
             }
         case .webLogin, .harness:
             EmptyView()
         }
     }
 
-    private func progress(_ title: String) -> some View {
+    private func signInPage(message: LocalizedStringKey?) -> some View {
+        GeometryReader { geometry in
+            let compact = geometry.size.width < 360
+            let titleSize = compact ? sectionTitleSize : appTitleSize
+            nativePage(alignment: .center) {
+                Self.remoteMark
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 104, height: 104)
+                    .accessibilityHidden(true)
+                    .padding(.bottom, 18)
+                heading("app_name", size: titleSize, tracking: -titleSize * (compact ? 0.025 : 0.03))
+                description("tagline", size: compact ? smallTextSize : bodySize)
+                    .padding(.top, 9)
+                if let message {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(colors.danger)
+                        .padding(13.5)
+                        .frame(maxWidth: .infinity)
+                        .background(colors.dangerSurface, in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.top, 13.5)
+                }
+                Button("sign_in", action: browser.signIn)
+                    .buttonStyle(FrostButtonStyle(variant: .primary, colors: colors, fontSize: bodySize))
+                    .padding(.top, 22.5)
+            }
+            .multilineTextAlignment(.center)
+        }
+    }
+
+    private func progress(_ title: LocalizedStringKey) -> some View {
         VStack(spacing: 13.5) {
             ProgressView()
                 .accessibilityHidden(true)
@@ -176,9 +187,10 @@ private struct RemoteHome: View {
         .padding(.horizontal, 27)
     }
 
-    private func nativePage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    private func nativePage<Content: View>(alignment: HorizontalAlignment = .leading,
+                                           @ViewBuilder content: () -> Content) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0, content: content)
+            VStack(alignment: alignment, spacing: 0, content: content)
                 .frame(maxWidth: 420)
                 .padding(27)
                 .frame(maxWidth: .infinity)
@@ -186,7 +198,7 @@ private struct RemoteHome: View {
         .defaultScrollAnchor(.center)
     }
 
-    private func heading(_ title: String, size: Double? = nil, tracking: Double? = nil) -> some View {
+    private func heading(_ title: LocalizedStringKey, size: Double? = nil, tracking: Double? = nil) -> some View {
         let fontSize = size ?? sectionTitleSize
         return Text(title)
             .font(.system(size: fontSize))
@@ -195,23 +207,24 @@ private struct RemoteHome: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func description(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: bodySize))
+    private func description(_ text: LocalizedStringKey, size: Double? = nil) -> some View {
+        let fontSize = size ?? bodySize
+        return Text(text)
+            .font(.system(size: fontSize))
             .foregroundStyle(colors.muted)
-            .lineSpacing(bodySize * 0.2)
+            .lineSpacing(fontSize * 0.2)
     }
 
-    private func nativeActions(primaryTitle: String, primaryAction: @escaping () -> Void,
+    private func nativeActions(primaryTitle: LocalizedStringKey, primaryAction: @escaping () -> Void,
                                showReconnect: Bool) -> some View {
         VStack(spacing: 9) {
             Button(primaryTitle, action: primaryAction)
                 .buttonStyle(FrostButtonStyle(variant: .primary, colors: colors, fontSize: bodySize))
             if showReconnect {
-                Button("重新连接", action: browser.connect)
+                Button("reconnect", action: browser.connect)
                     .buttonStyle(FrostButtonStyle(variant: .secondary, colors: colors, fontSize: bodySize))
             }
-            Button("退出登录", role: .destructive, action: browser.signOut)
+            Button("sign_out", role: .destructive, action: browser.signOut)
                 .buttonStyle(FrostButtonStyle(variant: .danger, colors: colors, fontSize: bodySize))
         }
         .padding(.top, 22.5)

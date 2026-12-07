@@ -15,6 +15,10 @@ android {
         versionName = "0.1.0"
     }
 
+    androidResources {
+        localeFilters += listOf("en", "b+zh+Hans")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

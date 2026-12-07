@@ -14,12 +14,12 @@ struct HarnessWebView: UIViewRepresentable {
 final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     enum Screen {
         case loading
-        case signIn(String?)
+        case signIn(LocalizedStringKey?)
         case openingLogin
         case webLogin
         case harness
         case connectionOptions
-        case unavailable(title: String, detail: String)
+        case unavailable(title: LocalizedStringKey, detail: LocalizedStringKey)
     }
 
     private enum Destination {
@@ -55,6 +55,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     })
 
     private var destination: Destination = .idle
+    private var pendingLanguageSync: UUID?
     private var pendingNavigation: WKNavigation?
     private var mainFrameGeneration = 0
     private var loginPageTimeout: Task<Void, Never>?
@@ -217,15 +218,20 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         unloadPage()
         screen = .loading
         Task {
-            await webView.configuration.websiteDataStore.removeData(
+            let dataStore = webView.configuration.websiteDataStore
+            let cookies = await dataStore.httpCookieStore.allCookies()
+            let savedLanguage = cookies.first(where: RemoteWebFlow.isSavedAuthCenterLanguageCookie)
+            await dataStore.removeData(
                 ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast
             )
+            if let savedLanguage { await dataStore.httpCookieStore.setCookie(savedLanguage) }
             screen = .signIn(nil)
         }
     }
 
     private func stop() {
         downloadBusy = false
+        pendingLanguageSync = nil
         mainFrameGeneration &+= 1
         stopWaitingForLoginPage()
         closePopup()
@@ -248,7 +254,35 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         if case .harness(let target) = destination { downloads.prepare(for: target) }
         didOpenHarness = false
         screen = .loading
-        pendingNavigation = webView.load(URLRequest(url: url, timeoutInterval: timeoutInterval))
+        let request = URLRequest(url: url, timeoutInterval: timeoutInterval)
+        switch destination {
+        case .devices, .signIn:
+            guard let cookie = RemoteWebFlow.authCenterLanguageCookie(String(localized: "auth_center_language")) else {
+                pendingNavigation = webView.load(request)
+                return
+            }
+            let sync = UUID()
+            pendingLanguageSync = sync
+            let store = webView.configuration.websiteDataStore.httpCookieStore
+            store.getAllCookies { [weak self] cookies in
+                guard let self, pendingLanguageSync == sync else { return }
+                if cookies.contains(where: RemoteWebFlow.isSavedAuthCenterLanguageCookie) {
+                    finishLanguageSync(sync, request: request)
+                } else {
+                    store.setCookie(cookie) { [weak self] in
+                        self?.finishLanguageSync(sync, request: request)
+                    }
+                }
+            }
+        case .idle, .harness:
+            pendingNavigation = webView.load(request)
+        }
+    }
+
+    private func finishLanguageSync(_ sync: UUID, request: URLRequest) {
+        guard pendingLanguageSync == sync else { return }
+        pendingLanguageSync = nil
+        pendingNavigation = webView.load(request)
     }
 
     private func waitForLoginPage() {
@@ -260,7 +294,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             } catch {
                 return
             }
-            self?.showLoginFailure(message: "登录页面加载超时，请重试。")
+            self?.showLoginFailure(message: "login_timeout")
         }
     }
 
@@ -584,7 +618,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         if canShowLogin { showLoginFailure() } else { showConnectionFailure() }
     }
 
-    private func showLoginFailure(message: String = "登录未完成，请重试。") {
+    private func showLoginFailure(message: LocalizedStringKey = "login_failed") {
         unloadPage()
         screen = .signIn(message)
     }
@@ -596,17 +630,17 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     private func showOffline() {
         unloadPage()
-        screen = .unavailable(title: "没有可用的远程链接", detail: "请在电脑上的 Penguin Remote 打开远程访问，然后重试。")
+        screen = .unavailable(title: "no_tunnel", detail: "no_tunnel_detail")
     }
 
     private func showAccessDenied() {
         unloadPage()
-        screen = .unavailable(title: "暂时无法使用远程访问", detail: "请在 Penguin Go 检查当前账号的 Remote 权限和订阅。")
+        screen = .unavailable(title: "access_denied", detail: "access_denied_detail")
     }
 
     private func showConnectionFailure() {
         unloadPage()
-        screen = .unavailable(title: "无法连接 Harness", detail: "请检查手机网络和电脑上的远程访问，然后重试。")
+        screen = .unavailable(title: "connection_failed", detail: "connection_failed_detail")
     }
 }
 

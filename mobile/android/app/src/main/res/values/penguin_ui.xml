@@ -17,8 +17,9 @@
     <dimen name="penguin_title">36sp</dimen>
     <dimen name="penguin_section_title">28sp</dimen>
     <dimen name="penguin_body">15sp</dimen>
-    <dimen name="penguin_body_line_height">23sp</dimen>
+    <dimen name="penguin_body_line_height">22.5sp</dimen>
     <dimen name="penguin_small">13sp</dimen>
+    <dimen name="penguin_small_line_height">19.5sp</dimen>
 
     <!-- Frost's 0.28rem spacing unit and control shapes, mapped to dp. -->
     <dimen name="penguin_space_2">9dp</dimen>
