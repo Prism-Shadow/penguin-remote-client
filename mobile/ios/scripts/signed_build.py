@@ -54,11 +54,11 @@ def require(condition, message):
         raise BuildError(message)
 
 
-def run_tool(stage, *args, capture=False, include_stderr=False, cwd=None, diagnostics=()):
+def run_tool(stage, *args, capture=False, include_stderr=False, cwd=None, env=None, diagnostics=()):
     # Raw tool output can contain signing details. Report only fixed diagnostic messages.
     try:
         result = subprocess.run(
-            args, cwd=cwd, stdin=subprocess.DEVNULL,
+            args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE if capture or diagnostics else subprocess.DEVNULL,
             stderr=subprocess.STDOUT if include_stderr or diagnostics else subprocess.DEVNULL,
         )
@@ -84,6 +84,17 @@ def validate_toolchain():
     require(sdk_version and int(sdk_version[1]) >= MIN_DISTRIBUTION_MAJOR,
             f"The signing build needs iOS SDK {MIN_DISTRIBUTION_MAJOR} or later.")
     print(f"Xcode {xcode_version[1].decode('ascii')}, iOS device SDK {sdk_output.decode('ascii')}.", flush=True)
+
+
+def read_build_number():
+    build_number = os.environ.get("BUILD_NUMBER", "")
+    if os.environ.get("UPLOAD_TO_APP_STORE_CONNECT") == "true":
+        require(os.environ.get("GITHUB_REF") == "refs/heads/main",
+                "App Store Connect uploads must be dispatched on main.")
+        require(build_number, "build_number is required for App Store Connect uploads.")
+    if build_number:
+        require(re.fullmatch(r"[1-9][0-9]*", build_number), "build_number must be a positive integer.")
+    return build_number
 
 
 def take_secret(name):
@@ -176,7 +187,7 @@ def validate_profile(profile, certificate):
     return uuid, app_id
 
 
-def archive_and_export(temp, profile_uuid, identity_sha1):
+def archive_and_export(temp, profile_uuid, identity_sha1, build_number):
     archive = temp / "PenguinRemote.xcarchive"
     export_dir = temp / "export"
     export_plist = temp / "ExportOptions.plist"
@@ -202,12 +213,14 @@ def archive_and_export(temp, profile_uuid, identity_sha1):
     export_plist.write_bytes(plistlib.dumps(options))
     print("Xcode export options checked (app-store-connect, local export, manual signing).", flush=True)
 
+    build_settings = [f"CURRENT_PROJECT_VERSION={build_number}"] if build_number else []
     run_tool("Archive PenguinRemote for iOS devices", "xcodebuild", "-project", "PenguinRemote.xcodeproj",
              "-scheme", "PenguinRemote", "-configuration", "Release", "-sdk", "iphoneos",
              "-destination", "generic/platform=iOS",
              "-derivedDataPath", temp / "DerivedData", "-archivePath", archive,
              "CODE_SIGN_STYLE=Manual", f"CODE_SIGN_IDENTITY={identity_sha1}", f"DEVELOPMENT_TEAM={TEAM_ID}",
-             f"PRODUCT_BUNDLE_IDENTIFIER={BUNDLE_ID}", f"PROVISIONING_PROFILE_SPECIFIER={profile_uuid}", "archive",
+             f"PRODUCT_BUNDLE_IDENTIFIER={BUNDLE_ID}", f"PROVISIONING_PROFILE_SPECIFIER={profile_uuid}",
+             *build_settings, "archive",
              diagnostics=XCODE_DIAGNOSTICS)
     print("Signed device archive created.", flush=True)
     run_tool("Export the App Store Connect IPA", "xcodebuild", "-exportArchive", "-archivePath", archive,
@@ -233,7 +246,7 @@ def verify_executable(executable):
                 f"Each exported Mach-O slice must use iOS SDK {MIN_DISTRIBUTION_MAJOR} or later.")
 
 
-def verify_ipa(ipa, temp, profile_data, app_id, certificate):
+def verify_ipa(ipa, temp, profile_data, app_id, certificate, build_number):
     unpacked = temp / "unpacked"
     run_tool("Validate IPA ZIP integrity", "unzip", "-tq", ipa)
     run_tool("Extract the IPA", "ditto", "-x", "-k", ipa, unpacked)
@@ -283,11 +296,14 @@ def verify_ipa(ipa, temp, profile_data, app_id, certificate):
     build = info.get("CFBundleVersion")
     require(isinstance(version, str) and version and isinstance(build, str) and build,
             "The exported app is missing its version or build number.")
+    if build_number:
+        require(build == build_number, f"The exported IPA build number does not match build_number ({build_number}).")
     return version, build
 
 
 def main():
     os.umask(0o077)
+    build_number = read_build_number()
     # Drop all secrets from the environment before invoking any external tool.
     p12_secret = take_secret("IOS_DISTRIBUTION_P12_BASE64")
     password = take_secret("IOS_DISTRIBUTION_P12_PASSWORD")
@@ -317,8 +333,8 @@ def main():
                 file.write(profile_data)
             print("App Store provisioning profile checked and installed.", flush=True)
 
-            ipa = archive_and_export(temp, profile_uuid, identity_sha1)
-            version, build = verify_ipa(ipa, temp, profile_data, app_id, certificate)
+            ipa = archive_and_export(temp, profile_uuid, identity_sha1, build_number)
+            version, build = verify_ipa(ipa, temp, profile_data, app_id, certificate, build_number)
 
         output_dir = Path(tempfile.mkdtemp(prefix="penguin-ios-ipa-", dir=runner_temp))
         final_ipa = ipa.rename(output_dir / ipa.name)
@@ -333,6 +349,15 @@ def main():
     print(f"Verification passed: ZIP, iOS device platform and SDK, {BUNDLE_ID}, team {TEAM_ID}, "
           "strict code signature, leaf certificate SHA-256, entitlements, and embedded profile.")
     print(f"Runner-local IPA: {final_ipa}")
+
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        outputs = {"ipa_path": str(final_ipa), "version": version, "build_number": build}
+        require(all("\r" not in value and "\n" not in value for value in outputs.values()),
+                "Verified IPA outputs must be single-line values.")
+        with open(github_output, "a", encoding="utf-8") as file:
+            for name, value in outputs.items():
+                file.write(f"{name}={value}\n")
 
 
 def handle_termination(_signal, _frame):
