@@ -279,6 +279,9 @@ def verify_ipa(ipa, temp, profile_data, app_id, certificate, build_number):
 
     info = read_plist((app / "Info.plist").read_bytes(), "Exported Info.plist")
     require(info.get("CFBundleIdentifier") == BUNDLE_ID, "The exported Info.plist Bundle ID does not match.")
+    require(info.get("ITSAppUsesNonExemptEncryption") is False,
+            "The exported Info.plist must set ITSAppUsesNonExemptEncryption to Boolean false.")
+    print("Verified ITSAppUsesNonExemptEncryption: Boolean false in the exported IPA.", flush=True)
     verify_app_icon(app, info)
     require(info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"] and info.get("DTPlatformName") == "iphoneos",
             "The exported Info.plist must identify the iPhoneOS device platform.")
