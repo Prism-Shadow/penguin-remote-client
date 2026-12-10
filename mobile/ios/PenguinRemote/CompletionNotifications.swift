@@ -104,11 +104,18 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
-                                            didReceive response: UNNotificationResponse) async {
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-              let address = response.notification.request.content.userInfo["harnessPage"] as? String,
-              let page = URL(string: address) else { return }
-        await open(page)
+                                            didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
+        let isDefaultAction = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+        let address = response.notification.request.content.userInfo["harnessPage"] as? String
+        Task { @MainActor in
+            if isDefaultAction,
+               let address,
+               let page = URL(string: address) {
+                open(page)
+            }
+            completionHandler()
+        }
     }
 
     private func open(_ page: URL) {
