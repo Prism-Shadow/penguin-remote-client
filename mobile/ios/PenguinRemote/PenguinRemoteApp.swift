@@ -89,12 +89,6 @@ private struct RemoteHome: View {
         } message: {
             Text("unsupported_login")
         }
-        .alert("notification_reload_title", isPresented: $browser.notificationReloadNotice) {
-            Button("notification_reload_open", action: browser.confirmNotificationReload)
-            Button("cancel", role: .cancel, action: browser.cancelNotificationReload)
-        } message: {
-            Text("notification_reload_detail")
-        }
         .alert("download_failed", isPresented: $browser.downloadFailed) {
             Button("ok") {}
         }

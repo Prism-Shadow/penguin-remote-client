@@ -52,7 +52,6 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }()
     @Published private(set) var screen: Screen = .signIn(nil)
     @Published var loginNotice = false
-    @Published var notificationReloadNotice = false
     @Published var downloadFailed = false
     @Published var downloadBusy = false
     @Published private(set) var selectionTint = RemoteBrowser.lightSelectionTint
@@ -232,27 +231,22 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func openCompletedConversation(_ page: URL) {
-        notificationReloadNotice = false
-        pendingNotificationPage = page
+        pendingNotificationPage = nil
         if let target = loadedHarness, RemoteWebFlow.isSameOrigin(page, as: target) {
+            pendingNotificationPage = page
             if case .connectionOptions = screen { resumeHarness() }
             dismissHarnessKeyboard()
             let path = String(reflecting: page.path)
             webView.evaluateJavaScript("window.PenguinRemoteOpenConversation?.(\(path)) === true") { [weak self] result, _ in
                 guard let self, self.pendingNotificationPage == page, self.activeHarness == target else { return }
-                if result as? Bool == true {
-                    self.pendingNotificationPage = nil
-                } else {
-                    self.notificationReloadNotice = true
+                self.pendingNotificationPage = nil
+                if result as? Bool != true {
+                    self.notificationPage = page
+                    self.connect()
                 }
             }
             return
         }
-        if loadedHarness != nil {
-            notificationReloadNotice = true
-            return
-        }
-        pendingNotificationPage = nil
         notificationPage = page
         switch destination {
         case .devices, .signIn: break
@@ -260,20 +254,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         }
     }
 
-    func confirmNotificationReload() {
-        guard let page = pendingNotificationPage else { return }
-        cancelNotificationReload()
-        notificationPage = page
-        connect()
-    }
-
-    func cancelNotificationReload() {
-        notificationReloadNotice = false
-        pendingNotificationPage = nil
-    }
-
     func signOut() {
-        cancelNotificationReload()
+        pendingNotificationPage = nil
         notificationPage = nil
         notifications.signOut()
         unloadPage()
@@ -301,7 +283,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func stop() {
-        cancelNotificationReload()
+        pendingNotificationPage = nil
         downloadBusy = false
         pendingLanguageSync = nil
         mainFrameGeneration &+= 1
@@ -664,7 +646,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         if webView === self.webView {
-            if pendingNotificationPage != nil { cancelNotificationReload() }
+            pendingNotificationPage = nil
             mainFrameGeneration &+= 1
             selectionTint = Self.lightSelectionTint
             webView.tintColor = selectionTint

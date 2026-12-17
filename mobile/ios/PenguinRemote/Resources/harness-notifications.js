@@ -140,16 +140,34 @@
         const notice = document.createElement("div");
         notice.id = "penguin-remote-disconnected";
         notice.setAttribute("role", "status");
-        notice.textContent = document.documentElement.lang.startsWith("zh")
+        // Reuse the Harness Toaster layout and NoticeStrip theme hooks. Unlike a
+        // transient toast, this status stays visible until the connection recovers.
+        notice.className = "pointer-events-none fixed inset-x-0 z-toast flex flex-col items-center px-4";
+        notice.style.top = "calc(env(safe-area-inset-top, 0px) + var(--window-band-height, 0px) + 0.75rem)";
+        const backing = document.createElement("div");
+        backing.className = "max-w-lg rounded-lg bg-overlay anim-toast-in";
+        const strip = document.createElement("div");
+        strip.className = "ui-notice block w-full break-words rounded-md border border-line bg-tone-attention-bg text-tone-attention-fg px-3 py-2 text-left text-sm shadow-lg";
+        strip.dataset.tone = "warning";
+        strip.dataset.floating = "";
+        const body = document.createElement("span");
+        body.dataset.slot = "body";
+        body.textContent = document.documentElement.lang.startsWith("zh")
             ? "\u8fde\u63a5\u5df2\u65ad\u5f00\uff0c\u6b63\u5728\u91cd\u8fde" : "Disconnected. Reconnecting\u2026";
-        notice.style.cssText = "position:fixed;top:env(safe-area-inset-top);left:50%;transform:translateX(-50%);z-index:2147483647;background:#333;color:#fff;padding:8px 14px;border-radius:8px;pointer-events:none;font-size:14px;white-space:nowrap";
+        strip.append(body);
+        backing.append(strip);
+        notice.append(backing);
         document.body.append(notice);
     }
     setInterval(updateNotice, 1000);
     window.PenguinRemoteOpenConversation = path => {
-        if (!/^\/chat\/[A-Za-z0-9_-]{1,160}$/.test(path) || !connected()) return false;
+        if (!/^\/chat\/[A-Za-z0-9_-]{1,160}$/.test(path)) return false;
+        if (location.pathname === path) {
+            document.activeElement?.blur?.();
+            return true;
+        }
+        if (!connected()) return false;
         document.activeElement?.blur?.();
-        if (location.pathname === path) return true;
         const notification = latest.get(path.slice(6));
         if (notification && typeof notification.onclick === "function") {
             notification.onclick();
