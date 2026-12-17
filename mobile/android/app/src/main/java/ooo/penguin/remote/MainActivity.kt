@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.Process
+import android.os.SystemClock
 import android.widget.Toast
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
@@ -71,6 +72,8 @@ class MainActivity : Activity() {
     private var mainPage: Uri? = null
     private var lastHarnessPage: Uri? = null
     private var resumePage: Uri? = null
+    private var notificationReloadDialog: AlertDialog? = null
+    private var pendingNotificationPage: Uri? = null
     private var gatewaySigningIn = false
     private var harnessOpened = false
     private var showingConnectionOptions = false
@@ -81,8 +84,15 @@ class MainActivity : Activity() {
     private val popupTimeout = Runnable { closePopup() }
     private var fileSelection: FileSelection? = null
     private var pendingMicrophoneRequest: PermissionRequest? = null
+    private var pendingMicrophonePage: String? = null
+    private var microphoneScriptHandler: ScriptHandler? = null
+    private val microphoneScript by lazy {
+        assets.open("microphone-authorization.js").bufferedReader().use { it.readText() }
+    }
+    private var preparedMicrophoneToken: String? = null
+    private var preparedMicrophonePage: String? = null
+    private var preparedMicrophoneUntil = 0L
     private var requestingMicrophonePermission = false
-    private var microphoneConfirmation: AlertDialog? = null
     private var nextFileRequest = 1
     private var selectFilesAgain = false
 
@@ -94,7 +104,7 @@ class MainActivity : Activity() {
         selectFilesAgain = savedInstanceState?.getBoolean(STATE_SELECT_FILES_AGAIN) == true
         nextFileRequest = savedInstanceState?.getInt(STATE_NEXT_FILE_REQUEST, 1) ?: 1
         createBrowser()
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+        if (!supportsHarnessWebView()) {
             showUnavailable(R.string.connection_failed, R.string.webview_update)
             return
         }
@@ -104,18 +114,78 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val page = completionNotifications.takePage(intent) ?: return
-        resumePage = page
-        if (!preferences.getBoolean(SESSION_HINT, false)) return
-        val current = activeHarness()
+        notificationReloadDialog?.dismiss()
+        notificationReloadDialog = null
+        pendingNotificationPage = null
+        if (!preferences.getBoolean(SESSION_HINT, false)) {
+            resumePage = page
+            return
+        }
+        val current = loadedHarness()
+        if (current != null) pendingNotificationPage = page
         if (current != null && RemoteWebFlow.sameOrigin(page, current.target)) {
-            if (webView.url != page.toString()) {
-                webView.loadUrl(page.toString())
-            } else {
-                resumePage = null
+            if (showingConnectionOptions) {
+                showingConnectionOptions = false
+                updateSystemBack()
+                screen.showHarness()
             }
+            dismissHarnessKeyboard()
+            val path = JSONObject.quote(page.path ?: "")
+            webView.evaluateJavascript("window.PenguinRemoteOpenConversation?.($path) === true") { result ->
+                if (pendingNotificationPage != page || activeHarness() != current) return@evaluateJavascript
+                if (result == "true") {
+                    pendingNotificationPage = null
+                } else {
+                    confirmNotificationReload(page)
+                }
+            }
+        } else if (current != null) {
+            confirmNotificationReload(page)
         } else {
+            resumePage = page
             connect()
         }
+    }
+
+    private fun confirmNotificationReload(page: Uri) {
+        notificationReloadDialog?.dismiss()
+        notificationReloadDialog = AlertDialog.Builder(this)
+            .setTitle(R.string.notification_reload_title)
+            .setMessage(R.string.notification_reload_detail)
+            .setPositiveButton(R.string.notification_reload_open) { _, _ ->
+                notificationReloadDialog = null
+                if (pendingNotificationPage == page) {
+                    pendingNotificationPage = null
+                    resumePage = page
+                    connect()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> cancelNotificationReload(page) }
+            .setOnCancelListener { cancelNotificationReload(page) }
+            .show()
+    }
+
+    private fun cancelNotificationReload(page: Uri) {
+        notificationReloadDialog = null
+        if (pendingNotificationPage == page) pendingNotificationPage = null
+    }
+
+    private fun dismissHarnessKeyboard() {
+        if (!::webView.isInitialized || activeHarness() == null) return
+        webView.evaluateJavascript("document.activeElement?.blur?.()", null)
+        val keyboard = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+        keyboard.hideSoftInputFromWindow(webView.windowToken, 0)
+        webView.clearFocus()
+    }
+
+    override fun onPause() {
+        dismissHarnessKeyboard()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        dismissHarnessKeyboard()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -139,7 +209,7 @@ class MainActivity : Activity() {
     }
 
     private fun createBrowser() {
-        webView = WebView(this)
+        webView = WebView(android.view.ContextThemeWrapper(this, R.style.Theme_PenguinRemote_WebView))
         screen = RemoteScreen(this, webView)
         configureWebView()
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
@@ -148,6 +218,10 @@ class MainActivity : Activity() {
         ) { source, message, origin, isMainFrame, _ ->
             if (source === webView && isMainFrame && RemoteWebFlow.isGo(origin)) receiveDevices(message.data)
         }
+    }
+
+    private val selectionScript by lazy {
+        assets.open("web-selection.js").bufferedReader().use { it.readText() }
     }
 
     private fun configureWebView() {
@@ -160,17 +234,22 @@ class MainActivity : Activity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         val browser = webView
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(browser, selectionScript, setOf("*"))
+        }
         browser.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 if (browser !== webView || !hasWindowFocus() || requestingMicrophonePermission ||
-                    pendingMicrophoneRequest != null || !canRequestMicrophone(request)
+                    pendingMicrophoneRequest != null || !canRequestMicrophone(request) ||
+                    !takeMicrophonePreparation()
                 ) {
                     request.deny()
                     return
                 }
                 pendingMicrophoneRequest = request
+                pendingMicrophonePage = browser.url
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    confirmMicrophoneRequest(request)
+                    answerMicrophoneRequest(request, true)
                 } else {
                     requestingMicrophonePermission = true
                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_MICROPHONE)
@@ -245,6 +324,12 @@ class MainActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (view !== webView) return
+                if (notificationReloadDialog != null) {
+                    notificationReloadDialog?.dismiss()
+                    notificationReloadDialog = null
+                }
+                pendingNotificationPage = null
+                clearMicrophonePreparation()
                 cancelMicrophoneRequest()
                 finishFileChooser(null)
                 completionNotifications.cancelPermissionReply()
@@ -255,7 +340,10 @@ class MainActivity : Activity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 val uri = Uri.parse(url)
-                if (view === webView && uri == mainPage && url == view.url) finishMainNavigation(uri)
+                if (view === webView && uri == mainPage && url == view.url) {
+                    view.evaluateJavascript(selectionScript, null)
+                    finishMainNavigation(uri)
+                }
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -359,21 +447,12 @@ class MainActivity : Activity() {
         answerMicrophoneRequest(request, grantResults.singleOrNull() == PackageManager.PERMISSION_GRANTED)
     }
 
-    private fun confirmMicrophoneRequest(request: PermissionRequest) {
-        // The OS permission covers the app. WebView requests are attributed to an origin,
-        // so an already-granted OS permission still needs confirmation for this request.
-        microphoneConfirmation = AlertDialog.Builder(this)
-            .setTitle(R.string.microphone_confirm_title)
-            .setPositiveButton(R.string.microphone_confirm_allow) { _, _ -> answerMicrophoneRequest(request, true) }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> answerMicrophoneRequest(request, false) }
-            .setOnCancelListener { answerMicrophoneRequest(request, false) }
-            .show()
-    }
-
     private fun answerMicrophoneRequest(request: PermissionRequest, allow: Boolean) {
         if (pendingMicrophoneRequest !== request) return
+        val page = pendingMicrophonePage
         clearMicrophoneRequest()
-        if (allow && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
+        if (allow && page != null && webView.url == page &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
             canRequestMicrophone(request)
         ) {
             request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
@@ -390,14 +469,26 @@ class MainActivity : Activity() {
             RemoteWebFlow.sameOrigin(page, harness.target)
     }
 
+    private fun takeMicrophonePreparation(): Boolean {
+        val prepared = preparedMicrophoneToken != null && preparedMicrophonePage == webView.url &&
+            SystemClock.elapsedRealtime() <= preparedMicrophoneUntil
+        clearMicrophonePreparation()
+        return prepared
+    }
+
+    private fun clearMicrophonePreparation() {
+        preparedMicrophoneToken = null
+        preparedMicrophonePage = null
+        preparedMicrophoneUntil = 0L
+    }
+
     private fun cancelMicrophoneRequest() {
         pendingMicrophoneRequest?.let { answerMicrophoneRequest(it, false) }
     }
 
     private fun clearMicrophoneRequest() {
         pendingMicrophoneRequest = null
-        microphoneConfirmation?.dismiss()
-        microphoneConfirmation = null
+        pendingMicrophonePage = null
     }
 
     private fun finishFileChooser(files: Array<Uri>?) {
@@ -406,11 +497,14 @@ class MainActivity : Activity() {
         callback?.onReceiveValue(files)
     }
 
-    private fun activeHarness(): Destination.Harness? {
+    private fun activeHarness(): Destination.Harness? =
+        loadedHarness()?.takeUnless { showingConnectionOptions }
+
+    private fun loadedHarness(): Destination.Harness? {
         val harness = destination as? Destination.Harness ?: return null
         val page = mainPage ?: return null
         return harness.takeIf {
-            harnessOpened && !gatewaySigningIn && !showingConnectionOptions && RemoteWebFlow.sameOrigin(page, it.target)
+            harnessOpened && !gatewaySigningIn && RemoteWebFlow.sameOrigin(page, it.target)
         }
     }
 
@@ -468,10 +562,14 @@ class MainActivity : Activity() {
         screen.signIn(message) { open(RemoteWebFlow.loginUrl, Destination.SignIn) }
     }
 
+    private fun supportsHarnessWebView(): Boolean =
+        WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+
     private fun connect() = open(RemoteWebFlow.LANDING_URL, Destination.Devices)
 
     private fun open(url: String, target: Destination) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+        if (!supportsHarnessWebView()) {
             showUnavailable(R.string.connection_failed, R.string.webview_update)
             return
         }
@@ -516,7 +614,7 @@ class MainActivity : Activity() {
             if (view === webView && isMainFrame && destination == harness &&
                 RemoteWebFlow.sameOrigin(sourceOrigin, harness.target) && message.type == WebMessageCompat.TYPE_STRING
             ) {
-                val active = activeHarness() == harness &&
+                val active = loadedHarness() == harness &&
                     view.url?.let { RemoteWebFlow.sameOrigin(Uri.parse(it), harness.target) } == true
                 message.data?.let { completionNotifications.receive(it, harness.target, active, reply::postMessage) }
             }
@@ -533,10 +631,35 @@ class MainActivity : Activity() {
                 reply.postMessage("error")
             }
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            notificationScriptHandler = WebViewCompat.addDocumentStartJavaScript(webView, notificationScript, setOf(origin))
-            downloadScriptHandler = WebViewCompat.addDocumentStartJavaScript(webView, downloadScript, setOf(origin))
+        WebViewCompat.addWebMessageListener(webView, MICROPHONE_BRIDGE, setOf(origin)) { view, message, sourceOrigin, isMainFrame, reply ->
+            if (message.type != WebMessageCompat.TYPE_STRING) return@addWebMessageListener
+            val data = message.data ?: return@addWebMessageListener
+            val token = data.substringAfter(':', "")
+            if (!token.matches(Regex("[0-9]{1,12}"))) return@addWebMessageListener
+            val page = view.url?.let(Uri::parse)
+            if (view !== webView || !isMainFrame || activeHarness() != harness || page == null ||
+                !RemoteWebFlow.sameOrigin(sourceOrigin, harness.target) ||
+                !RemoteWebFlow.sameOrigin(page, harness.target)) {
+                reply.postMessage("denied:$token")
+                return@addWebMessageListener
+            }
+            when (data.substringBefore(':')) {
+                "prepare" -> {
+                    if (!hasWindowFocus() || requestingMicrophonePermission || pendingMicrophoneRequest != null) {
+                        reply.postMessage("denied:$token")
+                    } else {
+                        preparedMicrophoneToken = token
+                        preparedMicrophonePage = view.url
+                        preparedMicrophoneUntil = SystemClock.elapsedRealtime() + 10_000L
+                        reply.postMessage("allowed:$token")
+                    }
+                }
+                "release" -> if (preparedMicrophoneToken == token) clearMicrophonePreparation()
+            }
         }
+        microphoneScriptHandler = WebViewCompat.addDocumentStartJavaScript(webView, microphoneScript, setOf(origin))
+        notificationScriptHandler = WebViewCompat.addDocumentStartJavaScript(webView, notificationScript, setOf(origin))
+        downloadScriptHandler = WebViewCompat.addDocumentStartJavaScript(webView, downloadScript, setOf(origin))
         WebViewCompat.addWebMessageListener(webView, CONNECTION_BRIDGE, setOf(origin)) {
             view, message, sourceOrigin, isMainFrame, _ ->
             if (!isMainFrame || message.data != "open" || destination != harness ||
@@ -567,6 +690,9 @@ class MainActivity : Activity() {
     }
 
     private fun stop() {
+        notificationReloadDialog?.dismiss()
+        notificationReloadDialog = null
+        pendingNotificationPage = null
         closePopup()
         finishFileChooser(null)
         downloads.cancelTransfer()
@@ -579,7 +705,11 @@ class MainActivity : Activity() {
             WebViewCompat.removeWebMessageListener(webView, HarnessDownload.BRIDGE)
             downloadScriptHandler?.remove()
             downloadScriptHandler = null
+            WebViewCompat.removeWebMessageListener(webView, MICROPHONE_BRIDGE)
+            microphoneScriptHandler?.remove()
+            microphoneScriptHandler = null
         }
+        clearMicrophonePreparation()
         resetNavigation()
         webView.stopLoading()
     }
@@ -671,8 +801,7 @@ class MainActivity : Activity() {
                 if (!showingConnectionOptions) {
                     screen.showHarness()
                     webView.evaluateJavascript(connectionMenuScript, null)
-                    if (notificationScriptHandler == null) webView.evaluateJavascript(notificationScript, null)
-                    if (downloadScriptHandler == null) webView.evaluateJavascript(downloadScript, null)
+                    webView.evaluateJavascript("window.PenguinRemoteRefreshNotifications?.()", null)
                 }
                 if (selectFilesAgain) {
                     selectFilesAgain = false
@@ -846,6 +975,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val CONNECTION_BRIDGE = "PenguinRemoteConnection"
+        const val MICROPHONE_BRIDGE = "PenguinRemoteMicrophone"
         const val REQUEST_MICROPHONE = 1000
         const val PAGE_TIMEOUT_MS = 20_000L
         const val POPUP_TIMEOUT_MS = 60_000L

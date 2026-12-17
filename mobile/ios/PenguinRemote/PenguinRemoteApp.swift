@@ -25,6 +25,7 @@ private struct RemoteHome: View {
         _browser = StateObject(wrappedValue: RemoteBrowser(notifications: notifications))
     }
 
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .largeTitle) private var appTitleSize = 36.0
     @ScaledMetric(relativeTo: .title) private var sectionTitleSize = 28.0
@@ -46,7 +47,8 @@ private struct RemoteHome: View {
                 loginHeader
             }
             ZStack {
-                HarnessWebView(webView: browser.webView)
+                HarnessWebView(webView: browser.webView, selectionTint: browser.selectionTint)
+                    .tint(Color(uiColor: browser.selectionTint))
                     .opacity(browser.showsWebContent ? 1 : 0)
                     .allowsHitTesting(browser.showsWebContent)
                     .accessibilityHidden(!browser.showsWebContent)
@@ -79,10 +81,19 @@ private struct RemoteHome: View {
             }
         }
         .onAppear { browser.start() }
+        .onChange(of: scenePhase) { _, _ in
+            browser.dismissHarnessKeyboard()
+        }
         .alert("unsupported_login_title", isPresented: $browser.loginNotice) {
             Button("back") {}
         } message: {
             Text("unsupported_login")
+        }
+        .alert("notification_reload_title", isPresented: $browser.notificationReloadNotice) {
+            Button("notification_reload_open", action: browser.confirmNotificationReload)
+            Button("cancel", role: .cancel, action: browser.cancelNotificationReload)
+        } message: {
+            Text("notification_reload_detail")
         }
         .alert("download_failed", isPresented: $browser.downloadFailed) {
             Button("ok") {}
