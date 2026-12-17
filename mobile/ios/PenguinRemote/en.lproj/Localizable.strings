@@ -26,5 +26,7 @@
 "download_busy" = "A file is already being downloaded or saved. Try again in a moment.";
 "notifications_enabled" = "Notifications are on";
 "notifications_enabled_detail" = "Penguin Remote can now notify you about tasks.";
-"task_completed" = "Task finished";
-"task_completed_detail" = "Tap to view the Harness session.";
+"task_completed_detail" = "Conversation finished. Tap to view.";
+"notification_reload_title" = "Open conversation?";
+"notification_reload_detail" = "Opening this conversation requires reconnecting. Unsaved changes on the current page may be lost.";
+"notification_reload_open" = "Reconnect and open";

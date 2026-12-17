@@ -37,14 +37,14 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
     }
 
     func receive(_ message: String, target: URL, isCurrent: () -> Bool) async -> String {
-        guard message.utf8.count <= 512,
+        guard message.utf8.count <= 2048,
               let data = try? JSONDecoder().decode(Message.self, from: Data(message.utf8)) else { return "default" }
         switch data.action {
         case "status", "permission":
             return await permission()
         case "notify":
             if await permission() == "granted", isCurrent(), let tag = data.tag {
-                await show(tag, target: target)
+                await show(tag, body: data.body, target: target)
             }
         default:
             break
@@ -55,6 +55,7 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
     private struct Message: Decodable {
         let action: String
         let tag: String?
+        let body: String?
     }
 
     private func permission() async -> String {
@@ -68,7 +69,7 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
         }
     }
 
-    private func show(_ tag: String, target: URL) async {
+    private func show(_ tag: String, body: String?, target: URL) async {
         let content = UNMutableNotificationContent()
         if tag == Self.enabledTag {
             content.title = String(localized: "notifications_enabled")
@@ -83,8 +84,9 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
             components.host = host
             components.path = "/chat/\(session)"
             guard let page = components.url else { return }
-            content.title = String(localized: "task_completed")
-            content.body = String(localized: "task_completed_detail")
+            // The notification header already displays Penguin Remote.
+            let text = body?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            content.body = text.isEmpty ? String(localized: "task_completed_detail") : text
             content.userInfo = ["harnessPage": page.absoluteString]
         }
         content.sound = .default
@@ -119,6 +121,11 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
     }
 
     private func open(_ page: URL) {
+        let parts = page.path.split(separator: "/")
+        guard RemoteWebFlow.isSameOrigin(page, as: page), page.query == nil, page.fragment == nil,
+              parts.count == 2, parts[0] == "chat",
+              page.path == "/chat/\(parts[1])",
+              String(parts[1]).range(of: "^[A-Za-z0-9_-]{1,160}$", options: .regularExpression) != nil else { return }
         if let openConversation {
             openConversation(page)
         } else {

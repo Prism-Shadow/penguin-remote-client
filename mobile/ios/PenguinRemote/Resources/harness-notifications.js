@@ -2,14 +2,174 @@
     if (window !== window.top) return;
     const android = window.PenguinRemoteCompletion;
     const ios = window.webkit?.messageHandlers?.PenguinRemoteCompletion;
-    if ((!android && !ios) || (android && typeof window.Notification !== "undefined")) return;
+    if (!android && !ios) return;
     if (window.Notification?.name === "HarnessNotification") return;
 
+    // Harness sends a heartbeat every 20 seconds and closes a silent socket after two.
+    const socketStaleMs = 40000;
+    const reconnectNoticeMs = 90000;
+    const latest = new Map();
+    let socket = null;
+    let downSince = null;
+    let lastFrame = 0;
+    let lastAttemptAt = null;
+    let interruptionGeneration = 0;
+    const pendingIdentityProbes = new Set();
+    let upgradeRequired = false;
+    const retryEvidenceMs = 60000; // Harness retries within 30s, with a 10s handshake deadline.
+    const NativeWebSocket = window.WebSocket;
+    if (NativeWebSocket) {
+        window.WebSocket = class extends NativeWebSocket {
+            constructor(...args) {
+                super(...args);
+                const endpoint = new URL(this.url);
+                if (endpoint.host !== location.host || endpoint.pathname !== "/api/socket") return;
+                socket = this;
+                // An identity response from an earlier attempt must not reset this socket.
+                interruptionGeneration++;
+                pendingIdentityProbes.clear();
+                upgradeRequired = false;
+                lastAttemptAt = Date.now();
+                downSince ??= lastAttemptAt;
+                this.addEventListener("message", () => {
+                    if (socket !== this) return;
+                    lastFrame = Date.now();
+                    clearInterruption();
+                    updateNotice();
+                });
+                this.addEventListener("close", event => {
+                    if (socket !== this) return;
+                    if (event.code === 4026) {
+                        // Harness stops retrying when the host needs an upgrade.
+                        upgradeRequired = true;
+                        socket = null;
+                        lastFrame = 0;
+                        clearInterruption();
+                    } else {
+                        downSince ??= Date.now();
+                    }
+                    updateNotice();
+                });
+            }
+        };
+    }
+    function clearInterruption() {
+        downSince = null;
+        lastAttemptAt = null;
+        // Ignore probes still in flight from an interruption that has ended.
+        interruptionGeneration++;
+        pendingIdentityProbes.clear();
+    }
+
+    function recordFailedIdentityProbe(generation) {
+        if (generation !== interruptionGeneration || upgradeRequired || connected()) return;
+        lastAttemptAt = Date.now();
+        downSince ??= lastAttemptAt;
+        updateNotice();
+    }
+
+    // Harness retries GET /api/me before opening its first socket and after a
+    // failed handshake. Only 401 means there is no identity; all other failed
+    // responses can be retried. Observe existing requests, without adding any.
+    const nativeFetch = window.fetch;
+    if (nativeFetch) {
+        window.fetch = function(input, init) {
+            const result = nativeFetch.call(this, input, init);
+            let endpoint;
+            try {
+                endpoint = new URL(input instanceof Request ? input.url : input, location.href);
+            } catch {
+                return result;
+            }
+            const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+            if (method.toUpperCase() !== "GET" || endpoint.origin !== location.origin ||
+                endpoint.pathname !== "/api/me") return result;
+
+            if (upgradeRequired) return result;
+            const generation = interruptionGeneration;
+            const probe = { startedAt: Date.now() };
+            pendingIdentityProbes.add(probe);
+            return result.then(response => {
+                pendingIdentityProbes.delete(probe);
+                if (generation !== interruptionGeneration || upgradeRequired) return response;
+                if (response.status === 401) {
+                    socket = null;
+                    lastFrame = 0;
+                    clearInterruption();
+                    updateNotice();
+                } else if (!response.ok) {
+                    recordFailedIdentityProbe(generation);
+                } else {
+                    updateNotice();
+                }
+                return response;
+            }, error => {
+                pendingIdentityProbes.delete(probe);
+                recordFailedIdentityProbe(generation);
+                throw error;
+            });
+        };
+    }
+    function connected() {
+        return socket?.readyState === NativeWebSocket?.OPEN && lastFrame > 0 &&
+            Date.now() - lastFrame < socketStaleMs && downSince === null;
+    }
+    function updateNotice() {
+        if (!document.body) return;
+        const existing = document.getElementById("penguin-remote-disconnected");
+        if (connected()) { existing?.remove(); return; }
+        if (socket && downSince === null && lastFrame && Date.now() - lastFrame >= socketStaleMs) {
+            downSince = lastFrame + socketStaleMs;
+        }
+        // A closed socket alone cannot establish that Harness is retrying. Only
+        // display the notice while subsequent connection attempts continue.
+        const now = Date.now();
+        const recentRetry = lastAttemptAt !== null && lastAttemptAt > downSince &&
+            now - lastAttemptAt < retryEvidenceMs;
+        // Harness waits for its identity fetch before scheduling another retry.
+        // A later probe can still be a real retry after the usual time window,
+        // but a single hanging probe without prior failure is not sufficient.
+        const pendingRetry = lastAttemptAt !== null &&
+            Array.from(pendingIdentityProbes).some(probe => probe.startedAt > downSince);
+        const retrying = downSince !== null && (recentRetry || pendingRetry);
+        if (!retrying || now - downSince < reconnectNoticeMs) {
+            existing?.remove();
+            return;
+        }
+        if (existing) return;
+        const notice = document.createElement("div");
+        notice.id = "penguin-remote-disconnected";
+        notice.setAttribute("role", "status");
+        notice.textContent = document.documentElement.lang.startsWith("zh")
+            ? "\u8fde\u63a5\u5df2\u65ad\u5f00\uff0c\u6b63\u5728\u91cd\u8fde" : "Disconnected. Reconnecting\u2026";
+        notice.style.cssText = "position:fixed;top:env(safe-area-inset-top);left:50%;transform:translateX(-50%);z-index:2147483647;background:#333;color:#fff;padding:8px 14px;border-radius:8px;pointer-events:none;font-size:14px;white-space:nowrap";
+        document.body.append(notice);
+    }
+    setInterval(updateNotice, 1000);
+    window.PenguinRemoteOpenConversation = path => {
+        if (!/^\/chat\/[A-Za-z0-9_-]{1,160}$/.test(path) || !connected()) return false;
+        document.activeElement?.blur?.();
+        if (location.pathname === path) return true;
+        const notification = latest.get(path.slice(6));
+        if (notification && typeof notification.onclick === "function") {
+            notification.onclick();
+            return true;
+        }
+        // The existing sidebar control invokes Harness's real navigation handler,
+        // including its unsaved-form guard and agent/project context.
+        const sessionId = path.slice(6);
+        const row = Array.from(document.querySelectorAll('button[data-testid="session-row"][data-session-id]'))
+            .find(button => button.dataset.sessionId === sessionId && !button.disabled);
+        if (!row) return false;
+        row.click();
+        return true;
+    };
     let permission = "default";
     let nextRequest = 0;
     const pending = new Map();
     if (android) android.onmessage = ({ data }) => {
-        const reply = JSON.parse(data);
+        let reply;
+        try { reply = JSON.parse(data); } catch { return; }
         const resolve = pending.get(reply.id);
         if (!resolve) return;
         pending.delete(reply.id);
@@ -27,12 +187,17 @@
         return new Promise((resolve) => {
             const id = ++nextRequest;
             pending.set(id, resolve);
+            if (action === "status") {
+                setTimeout(() => {
+                    if (pending.delete(id)) resolve(permission);
+                }, 10000);
+            }
             android.postMessage(JSON.stringify({ id, action }));
         });
     }
 
-    // Harness owns the account opt-in and completion tracking. The app handles these notices
-    // and opens the conversation from the system notification without a renderer callback.
+    // Harness owns account opt-in and completion tracking. Keep its click handler for
+    // warm notification taps so the router and current agent follow the target session.
     class HarnessNotification {
         static get permission() {
             return permission;
@@ -46,15 +211,30 @@
             return result;
         }
 
-        constructor(_title, { tag } = {}) {
+        constructor(_title, { tag, body } = {}) {
             if (permission !== "granted" || typeof tag !== "string") return;
-            const payload = JSON.stringify({ action: "notify", tag });
+            if (tag.length > 180) return;
+            const text = typeof body === "string" ? body.trim() : "";
+            const normalized = text.replace(/^\u300c\s*\u300d/, "\u300c\u4f1a\u8bdd\u300d").replace(/^"\s*"/, '"Conversation"');
+            // Keep the completion suffix even for very long titles.
+            const suffix = normalized.match(/\u300d\u5df2\u5b8c\u6210\uff0c\u70b9\u51fb\u67e5\u770b$|" has finished \u2014 click to view$/)?.[0] ?? "";
+            const bounded = Array.from(normalized).length > 180
+                ? Array.from(normalized.slice(0, normalized.length - suffix.length)).slice(0, 150).join("") + "\u2026" + suffix
+                : normalized;
+            const payload = JSON.stringify({ action: "notify", tag, body: bounded.replace(/[\u0000-\u001f]/g, " ") });
+            if (typeof TextEncoder !== "undefined" && new TextEncoder().encode(payload).length > 2048) return;
+            if (tag.startsWith("penguin-task-")) {
+                latest.set(tag.slice("penguin-task-".length), this);
+                if (latest.size > 100) latest.delete(latest.keys().next().value);
+            }
             if (ios) void ios.postMessage(payload).catch(() => {});
             else android.postMessage(payload);
         }
     }
 
+    HarnessNotification.prototype.close = function () {};
     window.Notification = HarnessNotification;
+    window.PenguinRemoteRefreshNotifications = () => { void request("status"); };
     void request("status");
     window.addEventListener("focus", () => { void request("status"); });
     document.addEventListener("visibilitychange", () => {

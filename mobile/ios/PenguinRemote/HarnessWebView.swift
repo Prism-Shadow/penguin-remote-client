@@ -1,13 +1,20 @@
+import AVFAudio
 import SwiftUI
 import UIKit
 import WebKit
 
 struct HarnessWebView: UIViewRepresentable {
     let webView: WKWebView
+    let selectionTint: UIColor
 
-    func makeUIView(context: Context) -> WKWebView { webView }
+    func makeUIView(context: Context) -> WKWebView {
+        webView.tintColor = selectionTint
+        return webView
+    }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {}
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        webView.tintColor = selectionTint
+    }
 }
 
 @MainActor
@@ -33,6 +40,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private let focusZoom: HarnessFocusZoom
     private let notifications: CompletionNotifications
     private var notificationPage: URL?
+    private var pendingNotificationPage: URL?
     private lazy var notificationScript: String? = {
         #if SWIFT_PACKAGE
         let bundle = Bundle.module
@@ -44,8 +52,22 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }()
     @Published private(set) var screen: Screen = .signIn(nil)
     @Published var loginNotice = false
+    @Published var notificationReloadNotice = false
     @Published var downloadFailed = false
     @Published var downloadBusy = false
+    @Published private(set) var selectionTint = RemoteBrowser.lightSelectionTint
+    private static let lightSelectionTint = UIColor(red: 36 / 255, green: 98 / 255, blue: 171 / 255, alpha: 1)
+    private static let darkSelectionTint = UIColor(red: 139 / 255, green: 188 / 255, blue: 1, alpha: 1)
+    private static let selectionBridge = "PenguinRemoteSelection"
+    private lazy var selectionScript: String? = {
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let bundle = Bundle.main
+        #endif
+        guard let url = bundle.url(forResource: "web-selection", withExtension: "js") else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }()
     private lazy var downloads = HarnessDownload(webView: webView, activeHarness: { [weak self] in
         self?.activeHarness
     }, showFailure: { [weak self] in
@@ -58,6 +80,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private var pendingLanguageSync: UUID?
     private var pendingNavigation: WKNavigation?
     private var mainFrameGeneration = 0
+    private var requestingMicrophonePermission = false
     private var loginPageTimeout: Task<Void, Never>?
     private var popup: WKWebView?
     private var popupTimeout: Task<Void, Never>?
@@ -87,6 +110,12 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.underPageBackgroundColor = .systemBackground
+        webView.tintColor = selectionTint
+        webView.configuration.userContentController.add(
+            BrowserMessageHandler { [weak self] message in self?.receiveSelectionTheme(message) },
+            contentWorld: .defaultClient,
+            name: Self.selectionBridge
+        )
         webView.configuration.userContentController.add(
             BrowserMessageHandler { [weak self] message in self?.receiveConnectionMessage(message) },
             contentWorld: .defaultClient,
@@ -140,6 +169,12 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         screen = .signIn(nil)
     }
 
+    func dismissHarnessKeyboard() {
+        guard activeHarness != nil else { return }
+        webView.evaluateJavaScript("document.activeElement?.blur?.()", completionHandler: nil)
+        webView.endEditing(true)
+    }
+
     func openConnectionOptions() {
         guard case .harness = screen else { return }
         downloads.cancelTransfer()
@@ -185,34 +220,60 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private func receiveCompletionMessage(_ message: WKScriptMessage) async -> String {
         let origin = message.frameInfo.securityOrigin
         guard message.webView === webView, message.frameInfo.isMainFrame,
-              let target = activeHarness, let source = message.frameInfo.request.url,
+              let target = loadedHarness, let source = message.frameInfo.request.url,
               RemoteWebFlow.isSameOrigin(source, as: target),
               origin.protocol == "https", origin.host.lowercased() == target.host?.lowercased(),
               origin.port == 0 || origin.port == 443,
               let body = message.body as? String else { return "default" }
         let generation = mainFrameGeneration
         return await notifications.receive(body, target: target) {
-            self.mainFrameGeneration == generation && self.activeHarness == target
+            self.mainFrameGeneration == generation && self.loadedHarness == target
         }
     }
 
     private func openCompletedConversation(_ page: URL) {
-        notificationPage = page
-        if let target = activeHarness, RemoteWebFlow.isSameOrigin(page, as: target) {
-            if !webView.isLoading, webView.url == page {
-                notificationPage = nil
-            } else {
-                load(page, destination: .harness(target))
+        notificationReloadNotice = false
+        pendingNotificationPage = page
+        if let target = loadedHarness, RemoteWebFlow.isSameOrigin(page, as: target) {
+            if case .connectionOptions = screen { resumeHarness() }
+            dismissHarnessKeyboard()
+            let path = String(reflecting: page.path)
+            webView.evaluateJavaScript("window.PenguinRemoteOpenConversation?.(\(path)) === true") { [weak self] result, _ in
+                guard let self, self.pendingNotificationPage == page, self.activeHarness == target else { return }
+                if result as? Bool == true {
+                    self.pendingNotificationPage = nil
+                } else {
+                    self.notificationReloadNotice = true
+                }
             }
             return
         }
+        if loadedHarness != nil {
+            notificationReloadNotice = true
+            return
+        }
+        pendingNotificationPage = nil
+        notificationPage = page
         switch destination {
         case .devices, .signIn: break
         case .idle, .harness: connect()
         }
     }
 
+    func confirmNotificationReload() {
+        guard let page = pendingNotificationPage else { return }
+        cancelNotificationReload()
+        notificationPage = page
+        connect()
+    }
+
+    func cancelNotificationReload() {
+        notificationReloadNotice = false
+        pendingNotificationPage = nil
+    }
+
     func signOut() {
+        cancelNotificationReload()
         notificationPage = nil
         notifications.signOut()
         unloadPage()
@@ -229,7 +290,18 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         }
     }
 
+    private func receiveSelectionTheme(_ message: WKScriptMessage) {
+        guard message.webView === webView, message.frameInfo.isMainFrame,
+              let source = message.frameInfo.request.url, let current = webView.url,
+              RemoteWebFlow.isSameOrigin(source, as: current),
+              let theme = message.body as? String, theme == "light" || theme == "dark" else { return }
+        let tint = theme == "dark" ? Self.darkSelectionTint : Self.lightSelectionTint
+        if selectionTint != tint { selectionTint = tint }
+        webView.tintColor = tint
+    }
+
     private func stop() {
+        cancelNotificationReload()
         downloadBusy = false
         pendingLanguageSync = nil
         mainFrameGeneration &+= 1
@@ -251,7 +323,22 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private func load(_ url: URL, destination: Destination, timeoutInterval: TimeInterval = 20) {
         stop()
         self.destination = destination
-        if case .harness(let target) = destination { downloads.prepare(for: target) }
+        if let selectionScript {
+            webView.configuration.userContentController.addUserScript(
+                WKUserScript(source: selectionScript, injectionTime: .atDocumentStart,
+                             forMainFrameOnly: true, in: .defaultClient)
+            )
+        }
+        if case .harness(let target) = destination {
+            downloads.prepare(for: target)
+            if let host = target.host, let notificationScript {
+                let origin = String(reflecting: "https://\(host.lowercased())")
+                let source = "if (location.origin === \(origin)) {\n\(notificationScript)\n}"
+                webView.configuration.userContentController.addUserScript(
+                    WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+                )
+            }
+        }
         didOpenHarness = false
         screen = .loading
         let request = URLRequest(url: url, timeoutInterval: timeoutInterval)
@@ -396,6 +483,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                  initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                  decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
         guard webView === self.webView, type == .microphone, frame.isMainFrame,
+              !requestingMicrophonePermission,
               let target = activeHarness, let source = frame.request.url,
               RemoteWebFlow.isSameOrigin(source, as: target), origin.protocol == "https",
               origin.host.lowercased() == target.host?.lowercased(),
@@ -403,11 +491,39 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             decisionHandler(.deny)
             return
         }
-        decisionHandler(.prompt)
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted:
+            decisionHandler(.grant)
+        case .denied:
+            decisionHandler(.deny)
+        case .undetermined:
+            requestingMicrophonePermission = true
+            let generation = mainFrameGeneration
+            let page = webView.url
+            Task { @MainActor [weak self] in
+                let allowed = await AVAudioApplication.requestRecordPermission()
+                self?.requestingMicrophonePermission = false
+                guard let self, allowed, AVAudioApplication.shared.recordPermission == .granted,
+                      self.mainFrameGeneration == generation, self.activeHarness == target,
+                      self.webView.url == page,
+                      RemoteWebFlow.isSameOrigin(source, as: target) else {
+                    decisionHandler(.deny)
+                    return
+                }
+                decisionHandler(.grant)
+            }
+        @unknown default:
+            decisionHandler(.deny)
+        }
     }
 
     private var activeHarness: URL? {
-        guard case .harness = screen, case .harness(let target) = destination, !gatewaySigningIn,
+        guard case .harness = screen else { return nil }
+        return loadedHarness
+    }
+
+    private var loadedHarness: URL? {
+        guard didOpenHarness, case .harness(let target) = destination, !gatewaySigningIn,
               let page = webView.url, RemoteWebFlow.isSameOrigin(page, as: target) else { return nil }
         return target
     }
@@ -547,13 +663,21 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        if webView === self.webView { mainFrameGeneration &+= 1 }
+        if webView === self.webView {
+            if pendingNotificationPage != nil { cancelNotificationReload() }
+            mainFrameGeneration &+= 1
+            selectionTint = Self.lightSelectionTint
+            webView.tintColor = selectionTint
+        }
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         downloads.cancelTransfer()
         focusZoom.reset()
+        if let selectionScript {
+            webView.evaluateJavaScript(selectionScript, in: nil, in: .defaultClient, completionHandler: nil)
+        }
         if let url = webView.url {
             showTrustedLoginPage(url)
         }
@@ -561,6 +685,9 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView, let url = webView.url, let navigation else { return }
+        if let selectionScript {
+            webView.evaluateJavaScript(selectionScript, in: nil, in: .defaultClient, completionHandler: nil)
+        }
         if showTrustedLoginPage(url) {
             return
         }
@@ -589,6 +716,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 screen = .harness
                 if let notificationScript {
                     webView.evaluateJavaScript(notificationScript, in: nil, in: .page, completionHandler: nil)
+                    webView.evaluateJavaScript("window.PenguinRemoteRefreshNotifications?.()", completionHandler: nil)
                 }
                 webView.evaluateJavaScript(HarnessFocusZoom.script, in: nil, in: .defaultClient, completionHandler: nil)
             }

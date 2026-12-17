@@ -30,7 +30,7 @@ internal class CompletionNotifications(private val activity: Activity) {
     }
 
     fun receive(message: String, target: Uri, active: Boolean, reply: (String) -> Unit) {
-        if (message.length > 512) return
+        if (message.toByteArray(Charsets.UTF_8).size > 2048) return
         val data = try { JSONObject(message) } catch (_: JSONException) { return }
         val action = data.optString("action")
         when (action) {
@@ -55,7 +55,7 @@ internal class CompletionNotifications(private val activity: Activity) {
                     if (sessionId.matches(id)) {
                         val page = Uri.Builder().scheme("https").authority(target.host)
                             .appendPath("chat").appendPath(id).build()
-                        show(tag, R.string.task_completed, R.string.task_completed_detail, page)
+                        show(tag, null, R.string.task_completed_detail, page, data.opt("body") as? String ?: "")
                     }
                 }
             }
@@ -98,7 +98,7 @@ internal class CompletionNotifications(private val activity: Activity) {
         permissionReply = null
     }
 
-    private fun show(tag: String, title: Int, detail: Int, page: Uri?) {
+    private fun show(tag: String, title: Int?, detail: Int, page: Uri?, body: String = "") {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, activity.getString(R.string.notifications_channel), NotificationManager.IMPORTANCE_DEFAULT)
         )
@@ -113,10 +113,13 @@ internal class CompletionNotifications(private val activity: Activity) {
             intent.putExtra(TAP_TOKEN, token)
         }
         val tap = PendingIntent.getActivity(activity, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+        val text = body.trim().ifBlank { activity.getString(detail) }
         val notice = Notification.Builder(activity, CHANNEL)
             .setSmallIcon(R.drawable.ic_penguin_remote_notification)
-            .setContentTitle(activity.getString(title))
-            .setContentText(activity.getString(detail))
+            // The system already displays the app name above a task completion.
+            .apply { title?.let { setContentTitle(activity.getString(it)) } }
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(tap)
             .setAutoCancel(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)

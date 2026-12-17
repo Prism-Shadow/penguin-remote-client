@@ -35,8 +35,8 @@
     <string name="notifications_channel">Task completion notifications</string>
     <string name="notifications_enabled">Notifications are on</string>
     <string name="notifications_enabled_detail">Penguin Remote can now notify you about tasks.</string>
-    <string name="task_completed">Task finished</string>
-    <string name="task_completed_detail">Tap to view the Harness session.</string>
-    <string name="microphone_confirm_title">Allow the current Harness page to use the microphone?</string>
-    <string name="microphone_confirm_allow">Allow this time</string>
+    <string name="task_completed_detail">Conversation finished. Tap to view.</string>
+    <string name="notification_reload_title">Open conversation?</string>
+    <string name="notification_reload_detail">Opening this conversation requires reconnecting. Unsaved changes on the current page may be lost.</string>
+    <string name="notification_reload_open">Reconnect and open</string>
 </resources>

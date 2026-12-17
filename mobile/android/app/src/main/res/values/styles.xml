@@ -8,4 +8,8 @@
         <item name="android:navigationBarColor">@color/penguin_canvas</item>
         <item name="android:statusBarColor">@color/penguin_canvas</item>
     </style>
+    <style name="Theme.PenguinRemote.WebView" parent="Theme.PenguinRemote">
+        <!-- Native selection handles need a visible color on both web themes. -->
+        <item name="android:colorAccent">#487CC1</item>
+    </style>
 </resources>
