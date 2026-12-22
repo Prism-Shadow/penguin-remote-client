@@ -6,6 +6,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -34,6 +35,7 @@ internal class CompletionNotifications(private val activity: Activity) {
         val data = try { JSONObject(message) } catch (_: JSONException) { return }
         val action = data.optString("action")
         when (action) {
+            "settings" -> if (data.has("enabled")) RemotePush.settings(activity.applicationContext, data.optBoolean("enabled"))
             "status", "permission" -> {
                 val id = data.optInt("id")
                 if (id <= 0) return
@@ -50,12 +52,14 @@ internal class CompletionNotifications(private val activity: Activity) {
                 val tag = data.optString("tag")
                 if (tag == ENABLED_TAG) {
                     show(tag, R.string.notifications_enabled, R.string.notifications_enabled_detail, null)
-                } else if (!activity.hasWindowFocus() && tag.startsWith(TASK_TAG)) {
+                } else if (tag.startsWith(TASK_TAG)) {
                     val id = tag.removePrefix(TASK_TAG)
                     if (sessionId.matches(id)) {
                         val page = Uri.Builder().scheme("https").authority(target.host)
                             .appendPath("chat").appendPath(id).build()
-                        show(tag, null, R.string.task_completed_detail, page, data.opt("body") as? String ?: "")
+                        RemotePush.displayLocalCompletion {
+                            show(tag, null, R.string.task_completed_detail, page, data.opt("body") as? String ?: "")
+                        }
                     }
                 }
             }
@@ -92,6 +96,7 @@ internal class CompletionNotifications(private val activity: Activity) {
         val reply = permissionReply
         permissionReply = null
         reply?.invoke(permission())
+        RemotePush.synchronize(activity.applicationContext)
     }
 
     fun cancelPermissionReply() {
@@ -140,13 +145,18 @@ internal class CompletionNotifications(private val activity: Activity) {
         return page
     }
 
-    fun signOut() {
-        preferences.edit().remove(TAP_TOKEN).apply()
-        manager.activeNotifications.filter { it.id == NOTIFICATION_ID && it.notification.channelId == CHANNEL }
-            .forEach { manager.cancel(it.tag, it.id) }
-    }
+    fun signOut() = clearForAccount(activity)
+
 
     companion object {
+        fun clearForAccount(context: Context) {
+            context.getSharedPreferences("completion_notifications", Context.MODE_PRIVATE).edit().remove(TAP_TOKEN).apply()
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.activeNotifications.filter { it.id == NOTIFICATION_ID && it.notification.channelId == CHANNEL }
+                .forEach { manager.cancel(it.tag, it.id) }
+        }
+
+
         const val BRIDGE = "PenguinRemoteCompletion"
         const val REQUEST_PERMISSION = 1100
         private const val NOTIFICATION_ID = 9431

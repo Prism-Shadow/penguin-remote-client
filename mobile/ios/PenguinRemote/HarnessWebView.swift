@@ -40,6 +40,11 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private let focusZoom: HarnessFocusZoom
     private let notifications: CompletionNotifications
     private var notificationPage: URL?
+    private var remotePushTarget: (String, String)?
+    private var currentDeviceId: String?
+    private var currentAccountId: String?
+    private var pendingPushTap = false
+    private var pendingRemoteReload: (String, String)?
     private var pendingNotificationPage: URL?
     private lazy var notificationScript: String? = {
         #if SWIFT_PACKAGE
@@ -147,6 +152,22 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         started = true
         HarnessDownload.removeAbandonedDownloads()
         notifications.openConversation = { [weak self] page in self?.openCompletedConversation(page) }
+        notifications.openRemoteConversation = { [weak self] device, session in
+            guard let self else { return }
+            if let current = self.loadedHarness, self.currentDeviceId == device {
+                guard self.notifications.confirmTap(account: self.currentAccountId) else { return }
+                var parts = URLComponents(url: current, resolvingAgainstBaseURL: false)
+                parts?.path = "/chat/\(session)"
+                if let page = parts?.url { self.openCompletedConversation(page) }
+            } else if self.loadedHarness != nil {
+                self.pendingRemoteReload = (device, session)
+                self.notificationReloadNotice = true
+            } else {
+                self.remotePushTarget = (device, session)
+                self.pendingPushTap = true
+                self.connect()
+            }
+        }
         webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
             guard let self, case .idle = destination, case .signIn(nil) = screen else { return }
             if cookies.contains(where: { $0.name == "relay_session" && $0.domain == "go.penguin.ooo" }) {
@@ -156,6 +177,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     func connect() {
+        notifications.beginProbe()
         load(RemoteWebFlow.landingURL, destination: .devices)
     }
 
@@ -232,6 +254,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func openCompletedConversation(_ page: URL) {
+        pendingRemoteReload = nil
         notificationReloadNotice = false
         pendingNotificationPage = page
         if let target = loadedHarness {
@@ -265,24 +288,41 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     func confirmNotificationReload() {
+        if let target = pendingRemoteReload {
+            cancelNotificationReload()
+            remotePushTarget = target
+            pendingPushTap = true
+            connect()
+            return
+        }
         guard let page = pendingNotificationPage else { return }
         cancelNotificationReload()
         notificationPage = page
+        if let current = loadedHarness, let device = currentDeviceId, RemoteWebFlow.isSameOrigin(page, as: current) {
+            remotePushTarget = (device, page.lastPathComponent)
+            pendingPushTap = false
+        }
         connect()
     }
 
     func cancelNotificationReload() {
+        pendingRemoteReload = nil
         notificationReloadNotice = false
         pendingNotificationPage = nil
     }
 
     func signOut() {
+        remotePushTarget = nil
+        currentDeviceId = nil
+        currentAccountId = nil
+        pendingPushTap = false
         cancelNotificationReload()
         notificationPage = nil
         notifications.signOut()
         unloadPage()
         screen = .loading
         Task {
+            await notifications.unregister()
             let dataStore = webView.configuration.websiteDataStore
             let cookies = await dataStore.httpCookieStore.allCookies()
             let savedLanguage = cookies.first(where: RemoteWebFlow.isSavedAuthCenterLanguageCookie)
@@ -410,7 +450,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                         cache: 'no-store',
                         signal: controller.signal
                     });
-                    return { status: response.status, body: await response.text() };
+                    const account = response.ok ? await fetch("/api/session", {credentials:"same-origin", redirect:"error", cache:"no-store", signal:controller.signal}).then(r => r.ok ? r.json() : null).then(value => value?.user?.id == null ? null : String(value.user.id)).catch(() => null) : null;
+                    return { status: response.status, body: await response.text(), account };
                 } finally {
                     clearTimeout(timeout);
                 }
@@ -425,15 +466,33 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             }
             switch status {
             case 200:
+                let account = response["account"] as? String
+                if pendingPushTap && account == nil { return showConnectionFailure() }
+                currentAccountId = account
+                if pendingPushTap && !notifications.confirmTap(account: account) { remotePushTarget = nil }
+                pendingPushTap = false
                 guard let body = response["body"] as? String,
                       let data = (body as NSString).data(using: String.Encoding.utf8.rawValue),
-                      let tunnel = try RemoteWebFlow.tunnelURL(from: data) else {
+                      let selection = try RemoteWebFlow.tunnelSelection(from: data, deviceId: remotePushTarget?.0) else {
                     return showOffline()
+                }
+                let tunnel = selection.url
+                currentDeviceId = selection.deviceId
+                notifications.authenticated(device: selection.deviceId, account: account)
+                if let target = remotePushTarget {
+                    var parts = URLComponents(url: tunnel, resolvingAgainstBaseURL: false)
+                    parts?.path = "/chat/\(target.1)"
+                    notificationPage = parts?.url
+                    remotePushTarget = nil
                 }
                 let page = notificationPage.flatMap { RemoteWebFlow.isSameOrigin($0, as: tunnel) ? $0 : nil }
                 if page == nil { notificationPage = nil }
                 load(page ?? tunnel, destination: .harness(tunnel))
             case 401:
+                notifications.authLost()
+                currentAccountId = nil
+                remotePushTarget = nil
+                pendingPushTap = false
                 unloadPage()
                 screen = .signIn(nil)
             case 403:

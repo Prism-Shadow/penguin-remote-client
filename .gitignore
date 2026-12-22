@@ -20,3 +20,5 @@
 /desktop/native/
 /desktop/dist/
 /desktop/out/
+
+/mobile/android/app/google-services.json

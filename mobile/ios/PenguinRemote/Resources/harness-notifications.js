@@ -310,7 +310,25 @@
 
     HarnessNotification.prototype.close = function () {};
     window.Notification = HarnessNotification;
-    window.PenguinRemoteRefreshNotifications = () => { void request("status"); };
+    window.PenguinRemoteRefreshNotifications = () => {
+        previousSetting = null;
+        syncSetting();
+        void request("status");
+    };
+    let previousSetting = null;
+    function syncSetting() {
+        let enabled;
+        try { enabled = localStorage.getItem("penguin.notifications") === "1"; } catch { return; }
+        if (enabled === previousSetting) return;
+        previousSetting = enabled;
+        const payload = JSON.stringify({action: "settings", enabled});
+        if (ios) void ios.postMessage(payload).then(result => {
+            if (result !== "settings-synced") previousSetting = null;
+        }).catch(() => { previousSetting = null; });
+        else android.postMessage(payload);
+    }
+    setInterval(syncSetting, 1000);
+    syncSetting();
     void request("status");
     window.addEventListener("focus", () => { void request("status"); });
     document.addEventListener("visibilitychange", () => {

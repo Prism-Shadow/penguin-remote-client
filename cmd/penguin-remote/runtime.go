@@ -13,6 +13,7 @@ import (
 	"github.com/Prism-Shadow/penguin-remote-client/internal/harnessapi"
 	"github.com/Prism-Shadow/penguin-remote-client/internal/localproxy"
 	"github.com/Prism-Shadow/penguin-remote-client/internal/remote"
+	"github.com/Prism-Shadow/penguin-remote-client/internal/remoteapi"
 )
 
 // tunnelRuntime is a running frp client plus its local authenticated proxy.
@@ -26,11 +27,14 @@ type tunnelRuntime interface {
 }
 
 type clientRuntime struct {
-	runner    *frpclient.Runner
-	proxy     *localproxy.Proxy
-	dataRoot  string
-	loginMode harnessapi.LoginMode
-	closeOnce sync.Once
+	runner      *frpclient.Runner
+	proxy       *localproxy.Proxy
+	dataRoot    string
+	loginMode   harnessapi.LoginMode
+	closeOnce   sync.Once
+	watch       func(context.Context)
+	watchKey    string
+	reportToken func() string
 }
 
 type harnessStartupError struct {
@@ -104,12 +108,37 @@ func newClientRuntimeForMode(ctx context.Context, cfg remote.Config, selected ha
 		_ = proxy.Close(closeCtx)
 		return nil, err
 	}
-	return &clientRuntime{runner: runner, proxy: proxy, dataRoot: access.DataRoot, loginMode: mode}, nil
+	runtime := &clientRuntime{runner: runner, proxy: proxy, dataRoot: access.DataRoot, loginMode: mode, watchKey: apiURL + "\x00" + access.DataRoot, reportToken: func() string { return cfg.DeviceAccessToken }}
+	if cfg.DeviceAccessToken != "" && cfg.PenguinGoURL != "" {
+		if client, err := cfg.Network.HTTPClient(); err == nil {
+			if api, err := remoteapi.NewClient(remoteapi.ClientConfig{BaseURL: cfg.PenguinGoURL, HTTPClient: client}); err == nil {
+				runtime.watch = func(ctx context.Context) {
+					harnessClient.WatchCompletions(ctx, cfg.Device.ID, func(ctx context.Context, event harnessapi.Completion) error {
+						err := api.ReportCompletion(ctx, runtime.reportToken(), remoteapi.CompletionRequest(event))
+						if err != nil && !remoteapi.Retryable(err) {
+							return nil
+						}
+						return err
+					}, func(ctx context.Context, ready bool) {
+						if token := runtime.reportToken(); token != "" {
+							_ = api.ReportCompletionCapability(ctx, token, ready)
+						}
+					})
+				}
+			}
+		}
+	}
+	return runtime, nil
 }
 
 func (r *clientRuntime) HarnessLoginMode() harnessapi.LoginMode { return r.loginMode }
 
 func (r *clientRuntime) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if r.watch != nil {
+		go r.watch(ctx)
+	}
 	return r.runner.Run(ctx)
 }
 

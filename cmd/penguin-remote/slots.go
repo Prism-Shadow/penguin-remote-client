@@ -426,6 +426,13 @@ func recoveryAdmissionDenied(err error) bool {
 }
 
 func (a *appServer) connectIntent(i *connectionIntent) {
+	var watchKey string
+	var stopWatch context.CancelFunc
+	defer func() {
+		if stopWatch != nil {
+			stopWatch()
+		}
+	}()
 	attempt := 0
 	recoveryUncertain := false
 	for i.ctx.Err() == nil {
@@ -613,6 +620,27 @@ func (a *appServer) connectIntent(i *connectionIntent) {
 		a.dataRoot = rt.DataRoot()
 		a.lastError = ""
 		a.mu.Unlock()
+		if runtime, ok := rt.(*clientRuntime); ok && runtime.watch != nil {
+			if stopWatch == nil || watchKey != runtime.watchKey {
+				if stopWatch != nil {
+					stopWatch()
+				}
+				watchContext, cancel := context.WithCancel(i.ctx)
+				stopWatch = cancel
+				watchKey = runtime.watchKey
+				runtime.reportToken = func() string {
+					a.mu.Lock()
+					defer a.mu.Unlock()
+					if !a.owned(i) || a.config.Device.ID != cfg.Device.ID || a.config.Device.UserID != cfg.Device.UserID {
+						return ""
+					}
+					return a.config.DeviceAccessToken
+				}
+				go runtime.watch(watchContext)
+			}
+			// The watcher belongs to the connection intent across tunnel recovery.
+			runtime.watch = nil
+		}
 		err = rt.Run(ctx)
 		closeRunning(t)
 		a.mu.Lock()
