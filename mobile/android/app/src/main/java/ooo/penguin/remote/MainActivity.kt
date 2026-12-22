@@ -2,6 +2,7 @@ package ooo.penguin.remote
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -71,6 +72,7 @@ class MainActivity : Activity() {
     private var mainPage: Uri? = null
     private var lastHarnessPage: Uri? = null
     private var resumePage: Uri? = null
+    private var notificationReloadDialog: AlertDialog? = null
     private var pendingNotificationPage: Uri? = null
     private var gatewaySigningIn = false
     private var harnessOpened = false
@@ -112,33 +114,65 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val page = completionNotifications.takePage(intent) ?: return
+        notificationReloadDialog?.dismiss()
+        notificationReloadDialog = null
         pendingNotificationPage = null
         if (!preferences.getBoolean(SESSION_HINT, false)) {
             resumePage = page
             return
         }
         val current = loadedHarness()
-        if (current != null && RemoteWebFlow.sameOrigin(page, current.target)) {
+        if (current != null) {
             pendingNotificationPage = page
-            if (showingConnectionOptions) {
+            val sameOrigin = RemoteWebFlow.sameOrigin(page, current.target)
+            if (sameOrigin && showingConnectionOptions) {
                 showingConnectionOptions = false
                 updateSystemBack()
                 screen.showHarness()
             }
             dismissHarnessKeyboard()
-            val path = JSONObject.quote(page.path ?: "")
-            webView.evaluateJavascript("window.PenguinRemoteOpenConversation?.($path) === true") { result ->
-                if (pendingNotificationPage != page || activeHarness() != current) return@evaluateJavascript
-                pendingNotificationPage = null
-                if (result != "true") {
-                    resumePage = page
-                    connect()
+            val path = if (sameOrigin) JSONObject.quote(page.path ?: "") else "null"
+            val script = "window.PenguinRemoteOpenConversation?.($path) === true ? 'opened' : " +
+                "window.PenguinRemoteCanReload?.() === true ? 'reload' : 'confirm'"
+            webView.evaluateJavascript(script) { result ->
+                if (pendingNotificationPage != page || loadedHarness() != current) return@evaluateJavascript
+                when (result) {
+                    "\"opened\"" -> pendingNotificationPage = null
+                    "\"reload\"" -> {
+                        pendingNotificationPage = null
+                        resumePage = page
+                        connect()
+                    }
+                    else -> confirmNotificationReload(page)
                 }
             }
         } else {
             resumePage = page
             connect()
         }
+    }
+
+    private fun confirmNotificationReload(page: Uri) {
+        notificationReloadDialog?.dismiss()
+        notificationReloadDialog = AlertDialog.Builder(this)
+            .setTitle(R.string.notification_reload_title)
+            .setMessage(R.string.notification_reload_detail)
+            .setPositiveButton(R.string.notification_reload_open) { _, _ ->
+                notificationReloadDialog = null
+                if (pendingNotificationPage == page) {
+                    pendingNotificationPage = null
+                    resumePage = page
+                    connect()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> cancelNotificationReload(page) }
+            .setOnCancelListener { cancelNotificationReload(page) }
+            .show()
+    }
+
+    private fun cancelNotificationReload(page: Uri) {
+        notificationReloadDialog = null
+        if (pendingNotificationPage == page) pendingNotificationPage = null
     }
 
     private fun dismissHarnessKeyboard() {
@@ -295,6 +329,10 @@ class MainActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 if (view !== webView) return
+                if (notificationReloadDialog != null) {
+                    notificationReloadDialog?.dismiss()
+                    notificationReloadDialog = null
+                }
                 pendingNotificationPage = null
                 clearMicrophonePreparation()
                 cancelMicrophoneRequest()
@@ -657,6 +695,8 @@ class MainActivity : Activity() {
     }
 
     private fun stop() {
+        notificationReloadDialog?.dismiss()
+        notificationReloadDialog = null
         pendingNotificationPage = null
         closePopup()
         finishFileChooser(null)

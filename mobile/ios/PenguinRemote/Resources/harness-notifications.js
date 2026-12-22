@@ -16,6 +16,9 @@
     let interruptionGeneration = 0;
     const pendingIdentityProbes = new Set();
     let upgradeRequired = false;
+    const noticeTop = "calc(env(safe-area-inset-top, 0px) + var(--window-band-height, env(titlebar-area-height, 0px)) + 0.75rem)";
+    let observedToaster = null;
+    let noticeResizeObserver = null;
     const retryEvidenceMs = 60000; // Harness retries within 30s, with a 10s handshake deadline.
     const NativeWebSocket = window.WebSocket;
     if (NativeWebSocket) {
@@ -114,10 +117,39 @@
         return socket?.readyState === NativeWebSocket?.OPEN && lastFrame > 0 &&
             Date.now() - lastFrame < socketStaleMs && downSince === null;
     }
+    function positionNotice(notice) {
+        if (!notice.isConnected) return;
+        if (notice.style.colorScheme) {
+            notice.style.colorScheme = document.documentElement.classList.contains("dark") ? "dark" : "light";
+        }
+        // Harness renders its entire toast stack in a body portal. Keep the
+        // persistent status just below the stack, including multi-line toasts.
+        const toaster = document.querySelector('body > section[aria-live="polite"][aria-relevant="additions text"].fixed');
+        if (observedToaster !== toaster) {
+            noticeResizeObserver?.disconnect();
+            observedToaster = toaster;
+            if (toaster && typeof ResizeObserver !== "undefined") {
+                noticeResizeObserver = new ResizeObserver(() => positionNotice(notice));
+                noticeResizeObserver.observe(toaster);
+            }
+        }
+        const bounds = toaster?.getBoundingClientRect();
+        notice.style.top = bounds && bounds.height > 0
+            ? `max(${noticeTop}, calc(${bounds.bottom}px + 0.5rem))`
+            : noticeTop;
+    }
+
+    function removeNotice(notice) {
+        noticeResizeObserver?.disconnect();
+        noticeResizeObserver = null;
+        observedToaster = null;
+        notice?.remove();
+    }
+
     function updateNotice() {
         if (!document.body) return;
         const existing = document.getElementById("penguin-remote-disconnected");
-        if (connected()) { existing?.remove(); return; }
+        if (connected()) { removeNotice(existing); return; }
         if (socket && downSince === null && lastFrame && Date.now() - lastFrame >= socketStaleMs) {
             downSince = lastFrame + socketStaleMs;
         }
@@ -133,17 +165,20 @@
             Array.from(pendingIdentityProbes).some(probe => probe.startedAt > downSince);
         const retrying = downSince !== null && (recentRetry || pendingRetry);
         if (!retrying || now - downSince < reconnectNoticeMs) {
-            existing?.remove();
+            removeNotice(existing);
             return;
         }
-        if (existing) return;
+        if (existing) {
+            positionNotice(existing);
+            return;
+        }
         const notice = document.createElement("div");
         notice.id = "penguin-remote-disconnected";
         notice.setAttribute("role", "status");
         // Reuse the Harness Toaster layout and NoticeStrip theme hooks. Unlike a
         // transient toast, this status stays visible until the connection recovers.
         notice.className = "pointer-events-none fixed inset-x-0 z-toast flex flex-col items-center px-4";
-        notice.style.top = "calc(env(safe-area-inset-top, 0px) + var(--window-band-height, 0px) + 0.75rem)";
+        notice.style.top = noticeTop;
         const backing = document.createElement("div");
         backing.className = "max-w-lg rounded-lg bg-overlay anim-toast-in";
         const strip = document.createElement("div");
@@ -158,8 +193,31 @@
         backing.append(strip);
         notice.append(backing);
         document.body.append(notice);
+        // Older Harness releases used a literal z-index rather than z-toast.
+        // Supply the geometry and readable colors even without its UI CSS.
+        const computed = getComputedStyle(notice);
+        if (computed.position !== "fixed") {
+            notice.style.cssText += ";position:fixed;inset-inline:0;display:flex;justify-content:center;padding-inline:1rem;pointer-events:none";
+            backing.style.cssText = "max-width:32rem;border-radius:0.5rem";
+            strip.style.cssText = "padding:0.5rem 0.75rem;border-radius:0.375rem;border:1px solid;font-size:0.875rem;overflow-wrap:anywhere";
+        }
+        if (computed.zIndex === "auto") notice.style.zIndex = "100";
+        if (!getComputedStyle(strip).getPropertyValue("--ui-tone-attention-bg").trim()) {
+            notice.style.colorScheme = document.documentElement.classList.contains("dark") ? "dark" : "light";
+            backing.style.backgroundColor = "Canvas";
+            strip.style.backgroundColor = "Canvas";
+            strip.style.color = "CanvasText";
+            strip.style.borderColor = "GrayText";
+        }
+        positionNotice(notice);
     }
     setInterval(updateNotice, 1000);
+    window.PenguinRemoteCanReload = () => {
+        // Harness installs a canceling beforeunload listener while forms are
+        // dirty. Probe it without navigating: native WebViews may skip the
+        // browser's unload dialog when loading a new URL programmatically.
+        return window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    };
     window.PenguinRemoteOpenConversation = path => {
         if (!/^\/chat\/[A-Za-z0-9_-]{1,160}$/.test(path)) return false;
         if (location.pathname === path) {
