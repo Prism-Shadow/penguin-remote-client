@@ -234,22 +234,26 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private func openCompletedConversation(_ page: URL) {
         notificationReloadNotice = false
         pendingNotificationPage = page
-        if let target = loadedHarness, RemoteWebFlow.isSameOrigin(page, as: target) {
-            if case .connectionOptions = screen { resumeHarness() }
+        if let target = loadedHarness {
+            let sameOrigin = RemoteWebFlow.isSameOrigin(page, as: target)
+            if sameOrigin, case .connectionOptions = screen { resumeHarness() }
             dismissHarnessKeyboard()
-            let path = String(reflecting: page.path)
-            webView.evaluateJavaScript("window.PenguinRemoteOpenConversation?.(\(path)) === true") { [weak self] result, _ in
-                guard let self, self.pendingNotificationPage == page, self.activeHarness == target else { return }
-                if result as? Bool == true {
+            let path = sameOrigin ? String(reflecting: page.path) : "null"
+            let script = "window.PenguinRemoteOpenConversation?.(\(path)) === true ? 'opened' : " +
+                "window.PenguinRemoteCanReload?.() === true ? 'reload' : 'confirm'"
+            webView.evaluateJavaScript(script) { [weak self] result, _ in
+                guard let self, self.pendingNotificationPage == page, self.loadedHarness == target else { return }
+                switch result as? String {
+                case "opened":
                     self.pendingNotificationPage = nil
-                } else {
+                case "reload":
+                    self.pendingNotificationPage = nil
+                    self.notificationPage = page
+                    self.connect()
+                default:
                     self.notificationReloadNotice = true
                 }
             }
-            return
-        }
-        if loadedHarness != nil {
-            notificationReloadNotice = true
             return
         }
         pendingNotificationPage = nil

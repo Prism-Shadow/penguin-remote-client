@@ -122,25 +122,30 @@ class MainActivity : Activity() {
             return
         }
         val current = loadedHarness()
-        if (current != null) pendingNotificationPage = page
-        if (current != null && RemoteWebFlow.sameOrigin(page, current.target)) {
-            if (showingConnectionOptions) {
+        if (current != null) {
+            pendingNotificationPage = page
+            val sameOrigin = RemoteWebFlow.sameOrigin(page, current.target)
+            if (sameOrigin && showingConnectionOptions) {
                 showingConnectionOptions = false
                 updateSystemBack()
                 screen.showHarness()
             }
             dismissHarnessKeyboard()
-            val path = JSONObject.quote(page.path ?: "")
-            webView.evaluateJavascript("window.PenguinRemoteOpenConversation?.($path) === true") { result ->
-                if (pendingNotificationPage != page || activeHarness() != current) return@evaluateJavascript
-                if (result == "true") {
-                    pendingNotificationPage = null
-                } else {
-                    confirmNotificationReload(page)
+            val path = if (sameOrigin) JSONObject.quote(page.path ?: "") else "null"
+            val script = "window.PenguinRemoteOpenConversation?.($path) === true ? 'opened' : " +
+                "window.PenguinRemoteCanReload?.() === true ? 'reload' : 'confirm'"
+            webView.evaluateJavascript(script) { result ->
+                if (pendingNotificationPage != page || loadedHarness() != current) return@evaluateJavascript
+                when (result) {
+                    "\"opened\"" -> pendingNotificationPage = null
+                    "\"reload\"" -> {
+                        pendingNotificationPage = null
+                        resumePage = page
+                        connect()
+                    }
+                    else -> confirmNotificationReload(page)
                 }
             }
-        } else if (current != null) {
-            confirmNotificationReload(page)
         } else {
             resumePage = page
             connect()
