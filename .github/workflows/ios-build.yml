@@ -27,6 +27,11 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/PenguinRemoteDerivedData" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 
+      - name: Verify simulator app privacy manifest
+        run: |
+          app="$RUNNER_TEMP/PenguinRemoteDerivedData/Build/Products/Release-iphonesimulator/PenguinRemote.app"
+          python3 scripts/verify_simulator_app.py "$app"
+
       - name: Package and verify simulator app
         run: |
           app="$RUNNER_TEMP/PenguinRemoteDerivedData/Build/Products/Release-iphonesimulator/PenguinRemote.app"
