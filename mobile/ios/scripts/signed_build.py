@@ -163,6 +163,7 @@ def validate_profile(profile, certificate):
     require(isinstance(entitlements, dict), "The profile lacks an Entitlements dictionary.")
     require(profile.get("TeamIdentifier") == [TEAM_ID] and entitlements.get(TEAM_ENTITLEMENT) == TEAM_ID,
             "The provisioning profile Team ID does not match the signing team.")
+    require(entitlements.get("aps-environment") == "production", "The App Store profile lacks the production APNs entitlement.")
     app_id = entitlements.get(APP_ENTITLEMENT)
     prefixes = profile.get("ApplicationIdentifierPrefix")
     require(isinstance(prefixes, list) and app_id in [f"{prefix}.{BUNDLE_ID}" for prefix in prefixes],
@@ -313,6 +314,7 @@ def verify_ipa(ipa, temp, profile_data, app_id, certificate, build_number):
             "The exported application-identifier entitlement does not match the profile.")
     require(signed_entitlements.get(TEAM_ENTITLEMENT) == TEAM_ID,
             "The exported team-identifier entitlement does not match the signing team.")
+    require(signed_entitlements.get("aps-environment") == "production", "The exported app lacks the production APNs entitlement.")
     require(not signed_entitlements.get("get-task-allow"), "The exported signature allows debugging.")
     embedded = app / "embedded.mobileprovision"
     require(embedded.is_file(), "The exported IPA is missing its embedded provisioning profile.")

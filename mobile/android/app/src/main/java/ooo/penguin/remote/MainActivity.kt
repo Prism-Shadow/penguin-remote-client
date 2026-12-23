@@ -72,6 +72,10 @@ class MainActivity : Activity() {
     private var mainPage: Uri? = null
     private var lastHarnessPage: Uri? = null
     private var resumePage: Uri? = null
+    private var remotePushTarget: Pair<String, String>? = null
+    private var currentDeviceId: String? = null
+    private var currentAccountId: String? = null
+    private var pendingPushTap = false
     private var notificationReloadDialog: AlertDialog? = null
     private var pendingNotificationPage: Uri? = null
     private var gatewaySigningIn = false
@@ -98,6 +102,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        RemotePush.start(applicationContext)
+        remotePushTarget = takeRemotePush(intent)
+        pendingPushTap = remotePushTarget != null
         downloads.removeAbandonedDownloads()
         resumePage = completionNotifications.takePage(intent)
             ?: savedInstanceState?.getString(STATE_HARNESS_PAGE)?.let(Uri::parse)
@@ -113,7 +120,34 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        takeRemotePush(intent)?.let { target ->
+            val current = loadedHarness()
+            if (current != null && currentDeviceId == target.first && RemotePush.confirmTap(applicationContext, currentAccountId)) {
+                openCompletedConversation(current.target.buildUpon().path("/chat/" + target.second).build())
+            } else if (current != null) {
+                notificationReloadDialog?.dismiss()
+                notificationReloadDialog = AlertDialog.Builder(this)
+                    .setTitle(R.string.notification_reload_title)
+                    .setMessage(R.string.notification_reload_detail)
+                    .setPositiveButton(R.string.notification_reload_open) { _, _ ->
+                        remotePushTarget = target
+                        pendingPushTap = true
+                        connect()
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            } else {
+                remotePushTarget = target
+                pendingPushTap = true
+                if (preferences.getBoolean(SESSION_HINT, false)) connect()
+            }
+            return
+        }
         val page = completionNotifications.takePage(intent) ?: return
+        openCompletedConversation(page)
+    }
+
+    private fun openCompletedConversation(page: Uri) {
         notificationReloadDialog?.dismiss()
         notificationReloadDialog = null
         pendingNotificationPage = null
@@ -152,6 +186,8 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun takeRemotePush(intent: Intent) = RemotePush.takeTarget(applicationContext, intent)
+
     private fun confirmNotificationReload(page: Uri) {
         notificationReloadDialog?.dismiss()
         notificationReloadDialog = AlertDialog.Builder(this)
@@ -162,6 +198,10 @@ class MainActivity : Activity() {
                 if (pendingNotificationPage == page) {
                     pendingNotificationPage = null
                     resumePage = page
+                    val current = loadedHarness()
+                    if (current != null && RemoteWebFlow.sameOrigin(page, current.target)) {
+                        currentDeviceId?.let { device -> page.lastPathSegment?.let { session -> remotePushTarget = device to session; pendingPushTap = false } }
+                    }
                     connect()
                 }
             }
@@ -184,17 +224,21 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        RemotePush.activityResumed(false, false)
         dismissHarnessKeyboard()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        RemotePush.activityResumed(true, hasWindowFocus())
+        RemotePush.synchronize(applicationContext)
         dismissHarnessKeyboard()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        RemotePush.windowFocusChanged(hasFocus)
         if (hasFocus) completionNotifications.requestOnFirstLaunch()
     }
 
@@ -571,7 +615,10 @@ class MainActivity : Activity() {
         WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
             WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
 
-    private fun connect() = open(RemoteWebFlow.LANDING_URL, Destination.Devices)
+    private fun connect() {
+        RemotePush.beginProbe(applicationContext)
+        open(RemoteWebFlow.LANDING_URL, Destination.Devices)
+    }
 
     private fun open(url: String, target: Destination) {
         if (!supportsHarnessWebView()) {
@@ -826,13 +873,29 @@ class MainActivity : Activity() {
             deviceProbe = null
             when (payload.getInt("status")) {
                 200 -> {
-                    val tunnel = RemoteWebFlow.tunnelUrl(payload.getString("body"))
+                    val account = payload.optString("account").takeIf { it.isNotBlank() && it != "null" }
+                    if (pendingPushTap && account == null) { showConnectionFailure(); return }
+                    currentAccountId = account
+                    if (pendingPushTap && !RemotePush.confirmTap(applicationContext, account)) remotePushTarget = null
+                    pendingPushTap = false
+                    val selection = RemoteWebFlow.tunnelSelection(payload.getString("body"), remotePushTarget?.first)
+                    val tunnel = selection?.url
+                    currentDeviceId = selection?.deviceId
+                    RemotePush.login(applicationContext, selection?.deviceId, account)
+                    if (tunnel != null) remotePushTarget?.let { target ->
+                        resumePage = tunnel.buildUpon().path("/chat/" + target.second).build()
+                        remotePushTarget = null
+                    }
                     rememberSession(true)
                     if (tunnel == null) showUnavailable(R.string.no_tunnel, R.string.no_tunnel_detail)
                     else openHarness(tunnel)
                 }
                 401 -> {
                     rememberSession(false)
+                    RemotePush.authLost(applicationContext)
+                    remotePushTarget = null
+                    currentAccountId = null
+                    pendingPushTap = false
                     showSignIn()
                 }
                 403 -> {
@@ -878,6 +941,14 @@ class MainActivity : Activity() {
     }
 
     private fun signOut() {
+        unload()
+        screen.progress(false) {}
+        RemotePush.logout(applicationContext) { finishLocalSignOut() }
+    }
+
+    private fun finishLocalSignOut() {
+        remotePushTarget = null
+        currentDeviceId = null
         completionNotifications.signOut()
         resumePage = null
         selectFilesAgain = false

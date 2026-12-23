@@ -135,3 +135,59 @@ func TestCancelInvalidSuccessNeverConfirmsOrRetriesAsNetworkFailure(t *testing.T
 		})
 	}
 }
+
+func TestReportCompletionContract(t *testing.T) {
+	request := CompletionRequest{EventID: "stable-event", SessionID: "session", SessionTitle: "title"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/remote/client/events/completion" ||
+			r.Header.Get("Authorization") != "Bearer device-secret" || r.Header.Get("Cookie") != "" {
+			t.Error("wrong completion endpoint or authentication")
+		}
+		var payload CompletionRequest
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload != request {
+			t.Error("wrong completion payload")
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"eventId": request.EventID, "duplicate": true})
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{BaseURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.ReportCompletion(context.Background(), "device-secret", request); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompletionCapabilityContract(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/remote/client/events/capability" || r.Header.Get("Authorization") != "Bearer device-secret" {
+			t.Error("wrong capability endpoint or authorization")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var payload struct {
+			Ready bool `json:"ready"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.Ready != (calls == 0) {
+			t.Error("wrong readiness payload")
+		}
+		calls++
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{BaseURL: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ready := range []bool{true, false} {
+		if err := client.ReportCompletionCapability(context.Background(), "device-secret", ready); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 2 {
+		t.Fatal(calls)
+	}
+}

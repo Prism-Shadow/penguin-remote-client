@@ -176,3 +176,29 @@ func (c *Client) Status(ctx context.Context, token string) (*StatusResponse, err
 	err := c.deviceRequest(ctx, "GET", "/api/remote/client/status", token, nil, &out)
 	return &out, err
 }
+
+type CompletionRequest struct {
+	EventID      string `json:"eventId"`
+	SessionID    string `json:"sessionId"`
+	SessionTitle string `json:"sessionTitle"`
+}
+
+func (c *Client) ReportCompletion(ctx context.Context, token string, req CompletionRequest) error {
+	var response struct {
+		EventID   string `json:"eventId"`
+		Duplicate bool   `json:"duplicate"`
+	}
+	if err := c.deviceRequest(ctx, http.MethodPost, "/api/remote/client/events/completion", token, req, &response); err != nil {
+		return err
+	}
+	if response.EventID != req.EventID {
+		return errors.New("service_unavailable")
+	}
+	return nil
+}
+
+func (c *Client) ReportCompletionCapability(ctx context.Context, token string, ready bool) error {
+	return c.deviceRequest(ctx, http.MethodPost, "/api/remote/client/events/capability", token, struct {
+		Ready bool `json:"ready"`
+	}{Ready: ready}, &struct{}{})
+}

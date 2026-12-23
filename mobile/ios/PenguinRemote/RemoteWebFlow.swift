@@ -77,19 +77,34 @@ enum RemoteWebFlow {
             && (url.port == nil || url.port == 443)
     }
 
-    static func tunnelURL(from data: Data) throws -> URL? {
+    struct TunnelSelection {
+        let url: URL
+        let deviceId: String?
+    }
+
+    static func completionPushReady(from data: Data, deviceId: String) -> Bool {
+        guard let result = try? JSONDecoder().decode(DevicesResponse.self, from: data) else { return false }
+        return result.devices.contains { $0.deviceId == deviceId && $0.status == "authorized" && $0.revokedAt == nil && $0.completionPushReady == true }
+    }
+
+    static func tunnelURL(from data: Data, deviceId: String? = nil) throws -> URL? {
+        try tunnelSelection(from: data, deviceId: deviceId)?.url
+    }
+
+    static func tunnelSelection(from data: Data, deviceId: String? = nil) throws -> TunnelSelection? {
         let result = try JSONDecoder().decode(DevicesResponse.self, from: data)
         return result.devices
-            .filter { $0.status == "authorized" && $0.revokedAt == nil }
-            .flatMap(\.tunnels)
-            .filter { $0.status == "active" && $0.revokedAt == nil && $0.slotIndex > 0 }
-            .sorted { $0.slotIndex < $1.slotIndex }
-            .lazy.compactMap { tunnel -> URL? in
+            .filter { $0.status == "authorized" && $0.revokedAt == nil && (deviceId == nil || $0.deviceId == deviceId) }
+            .flatMap { device in device.tunnels.map { (device.deviceId, $0) } }
+            .filter { $0.1.status == "active" && $0.1.revokedAt == nil && $0.1.slotIndex > 0 }
+            .sorted { $0.1.slotIndex < $1.1.slotIndex }
+            .lazy.compactMap { pair -> TunnelSelection? in
+                let tunnel = pair.1
                 guard let url = URL(string: tunnel.publicUrl), isHTTPS(url),
                       let host = url.host?.lowercased(), host.contains("."),
                       host == tunnel.publicHost.lowercased(), !isGo(url),
                       url.query == nil, url.fragment == nil else { return nil }
-                return url
+                return TunnelSelection(url: url, deviceId: pair.0)
             }.first
     }
 
@@ -98,6 +113,8 @@ enum RemoteWebFlow {
     }
 
     private struct Device: Decodable {
+        let deviceId: String?
+        let completionPushReady: Bool?
         let status: String
         let revokedAt: String?
         let tunnels: [Tunnel]

@@ -81,12 +81,17 @@ internal object RemoteWebFlow {
             host != "[::1]" && host != "0.0.0.0"
     }
 
-    fun tunnelUrl(body: String): Uri? {
+    data class TunnelSelection(val url: Uri, val deviceId: String)
+
+    fun tunnelUrl(body: String, deviceId: String? = null): Uri? = tunnelSelection(body, deviceId)?.url
+
+    fun tunnelSelection(body: String, deviceId: String? = null): TunnelSelection? {
         val devices = JSONObject(body).getJSONArray("devices")
         var firstSlot = Int.MAX_VALUE
-        var selected: Uri? = null
+        var selected: TunnelSelection? = null
         for (deviceIndex in 0 until devices.length()) {
             val device = devices.getJSONObject(deviceIndex)
+            if (deviceId != null && device.optString("deviceId") != deviceId) continue
             if (device.getString("status") != "authorized" || !device.isNull("revokedAt")) continue
             val tunnels = device.getJSONArray("tunnels")
             for (tunnelIndex in 0 until tunnels.length()) {
@@ -100,10 +105,20 @@ internal object RemoteWebFlow {
                     isGo(url) || url.query != null || url.fragment != null
                 ) continue
                 firstSlot = slot
-                selected = url
+                selected = TunnelSelection(url, device.optString("deviceId"))
             }
         }
         return selected
+    }
+
+    fun completionPushReady(body: String, deviceId: String): Boolean {
+        val devices = JSONObject(body).getJSONArray("devices")
+        for (index in 0 until devices.length()) {
+            val device = devices.getJSONObject(index)
+            if (device.optString("deviceId") == deviceId && device.optString("status") == "authorized"
+                && device.isNull("revokedAt")) return device.optBoolean("completionPushReady")
+        }
+        return false
     }
 
     fun devicesScript(probe: String) = """
@@ -120,7 +135,8 @@ internal object RemoteWebFlow {
                 signal: controller.signal
             }).then(async response => {
                 window.$LOGIN_BRIDGE.postMessage(JSON.stringify({
-                    probe, status: response.status, body: response.ok ? await response.text() : ""
+                    probe, status: response.status, body: response.ok ? await response.text() : "",
+                    account: response.ok ? await fetch("/api/session", {credentials:"same-origin", redirect:"error", cache:"no-store", signal:controller.signal}).then(r => r.ok ? r.json() : null).then(value => value?.user?.id == null ? null : String(value.user.id)).catch(() => null) : null
                 }));
             }).catch(() => {
                 window.$LOGIN_BRIDGE.postMessage(JSON.stringify({probe, status: 0}));
