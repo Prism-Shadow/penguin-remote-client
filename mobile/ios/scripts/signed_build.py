@@ -24,6 +24,14 @@ TEAM_ID = "WXSJV23P83"
 TEAM_ENTITLEMENT = "com.apple.developer.team-identifier"
 APP_ENTITLEMENT = "application-identifier"
 MIN_DISTRIBUTION_MAJOR = 26
+PRIVACY_DATA_PURPOSES = frozenset({
+    "NSPrivacyCollectedDataTypePurposeAppFunctionality",
+    "NSPrivacyCollectedDataTypePurposeThirdPartyAdvertising",
+    "NSPrivacyCollectedDataTypePurposeDeveloperAdvertising",
+    "NSPrivacyCollectedDataTypePurposeAnalytics",
+    "NSPrivacyCollectedDataTypePurposeProductPersonalization",
+    "NSPrivacyCollectedDataTypePurposeOtherPurposes",
+})
 
 PKCS12_DIAGNOSTICS = (
     (rb"mac verification failed", "macOS could not verify the PKCS#12 MAC. Check the password and export format."),
@@ -117,6 +125,71 @@ def read_plist(data, description):
         raise BuildError(f"{description} is not a valid plist.") from None
     require(isinstance(value, dict), f"{description} must contain a plist dictionary.")
     return value
+
+
+def verify_privacy_manifest(app, artifact="app bundle"):
+    manifest_path = app / "PrivacyInfo.xcprivacy"
+    require(manifest_path.is_file(), "The exported app is missing PrivacyInfo.xcprivacy.")
+    manifest = read_plist(manifest_path.read_bytes(), "PrivacyInfo.xcprivacy")
+
+    tracking = manifest.get("NSPrivacyTracking")
+    require(type(tracking) is bool and tracking is False,
+            "PrivacyInfo.xcprivacy must set NSPrivacyTracking to Boolean false.")
+    domains = manifest.get("NSPrivacyTrackingDomains")
+    require(isinstance(domains, list) and all(isinstance(domain, str) for domain in domains),
+            "PrivacyInfo.xcprivacy must contain an array of tracking domains.")
+    require(not domains, "The app declares no tracking and must not list tracking domains.")
+
+    accessed = manifest.get("NSPrivacyAccessedAPITypes")
+    require(isinstance(accessed, list), "PrivacyInfo.xcprivacy must contain an API declaration array.")
+    api_reasons = {}
+    for declaration in accessed:
+        require(isinstance(declaration, dict), "Each required reason API declaration must be a dictionary.")
+        category = declaration.get("NSPrivacyAccessedAPIType")
+        reasons = declaration.get("NSPrivacyAccessedAPITypeReasons")
+        require(isinstance(category, str) and isinstance(reasons, list)
+                and all(isinstance(reason, str) for reason in reasons),
+                "Required reason API categories and reasons must use valid string and array types.")
+        api_reasons.setdefault(category, set()).update(reasons)
+    require(api_reasons == {"NSPrivacyAccessedAPICategoryUserDefaults": {"CA92.1"}},
+            "PrivacyInfo.xcprivacy must declare only UserDefaults reason CA92.1 for the APIs this app uses.")
+
+    collected = manifest.get("NSPrivacyCollectedDataTypes")
+    require(isinstance(collected, list), "PrivacyInfo.xcprivacy must contain a collected data declaration array.")
+    collected_by_type = {}
+    for declaration in collected:
+        require(isinstance(declaration, dict), "Each collected data declaration must be a dictionary.")
+        data_type = declaration.get("NSPrivacyCollectedDataType")
+        linked = declaration.get("NSPrivacyCollectedDataTypeLinked")
+        data_tracking = declaration.get("NSPrivacyCollectedDataTypeTracking")
+        purposes = declaration.get("NSPrivacyCollectedDataTypePurposes")
+        require(isinstance(data_type, str) and type(linked) is bool and type(data_tracking) is bool
+                and isinstance(purposes, list) and purposes
+                and all(isinstance(purpose, str) and purpose in PRIVACY_DATA_PURPOSES for purpose in purposes),
+                "Collected data declarations must use valid Apple plist field types.")
+        require(data_type not in collected_by_type,
+                f"PrivacyInfo.xcprivacy contains a duplicate {data_type} declaration.")
+        collected_by_type[data_type] = declaration
+    expected_collected = {
+        "NSPrivacyCollectedDataTypeDeviceID",
+        "NSPrivacyCollectedDataTypeUserID",
+        "NSPrivacyCollectedDataTypeEmailAddress",
+        "NSPrivacyCollectedDataTypePhoneNumber",
+        "NSPrivacyCollectedDataTypeOtherData",
+        "NSPrivacyCollectedDataTypeOtherUserContent",
+    }
+    require(set(collected_by_type) == expected_collected,
+            "PrivacyInfo.xcprivacy must declare exactly the user and device data this app collects.")
+    for data_type in expected_collected:
+        declaration = collected_by_type.get(data_type)
+        require(declaration is not None and declaration["NSPrivacyCollectedDataTypeLinked"] is True
+                and declaration["NSPrivacyCollectedDataTypeTracking"] is False
+                and declaration["NSPrivacyCollectedDataTypePurposes"]
+                == ["NSPrivacyCollectedDataTypePurposeAppFunctionality"],
+                f"PrivacyInfo.xcprivacy must declare linked, non-tracking {data_type} only for app functionality.")
+    print(f"Verified PrivacyInfo.xcprivacy in the {artifact}: plist types, UserDefaults CA92.1, "
+          "login contact details, Auth Center password hashes, task titles for completion notifications, "
+          "user and device identifiers, and non-tracking app-functionality purposes.", flush=True)
 
 
 def import_identity(temp, p12, password, cleanup):
@@ -276,6 +349,7 @@ def verify_ipa(ipa, temp, profile_data, app_id, certificate, build_number):
     apps = list((unpacked / "Payload").glob("*.app"))
     require(len(apps) == 1 and apps[0].is_dir(), "The IPA must contain exactly one top-level app in Payload.")
     app = apps[0]
+    verify_privacy_manifest(app, artifact="signed IPA app bundle")
     run_tool("Strictly verify the exported code signature", "codesign", "--verify", "--deep", "--strict", app)
 
     info = read_plist((app / "Info.plist").read_bytes(), "Exported Info.plist")
