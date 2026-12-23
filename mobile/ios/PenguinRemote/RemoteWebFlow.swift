@@ -93,19 +93,29 @@ enum RemoteWebFlow {
 
     static func tunnelSelection(from data: Data, deviceId: String? = nil) throws -> TunnelSelection? {
         let result = try JSONDecoder().decode(DevicesResponse.self, from: data)
-        return result.devices
-            .filter { $0.status == "authorized" && $0.revokedAt == nil && (deviceId == nil || $0.deviceId == deviceId) }
-            .flatMap { device in device.tunnels.map { (device.deviceId, $0) } }
-            .filter { $0.1.status == "active" && $0.1.revokedAt == nil && $0.1.slotIndex > 0 }
-            .sorted { $0.1.slotIndex < $1.1.slotIndex }
-            .lazy.compactMap { pair -> TunnelSelection? in
-                let tunnel = pair.1
-                guard let url = URL(string: tunnel.publicUrl), isHTTPS(url),
-                      let host = url.host?.lowercased(), host.contains("."),
-                      host == tunnel.publicHost.lowercased(), !isGo(url),
-                      url.query == nil, url.fragment == nil else { return nil }
-                return TunnelSelection(url: url, deviceId: pair.0)
-            }.first
+        let authorizedDevices: [Device] = result.devices.filter { device in
+            device.status == "authorized" && device.revokedAt == nil
+                && (deviceId == nil || device.deviceId == deviceId)
+        }
+        let deviceTunnels: [(deviceId: String?, tunnel: Tunnel)] = authorizedDevices.flatMap { device in
+            device.tunnels.map { tunnel in (deviceId: device.deviceId, tunnel: tunnel) }
+        }
+        let activeTunnels: [(deviceId: String?, tunnel: Tunnel)] = deviceTunnels.filter { candidate in
+            candidate.tunnel.status == "active" && candidate.tunnel.revokedAt == nil
+                && candidate.tunnel.slotIndex > 0
+        }
+        let orderedTunnels: [(deviceId: String?, tunnel: Tunnel)] = activeTunnels.sorted { first, second in
+            first.tunnel.slotIndex < second.tunnel.slotIndex
+        }
+        for candidate in orderedTunnels {
+            let tunnel = candidate.tunnel
+            guard let url = URL(string: tunnel.publicUrl), isHTTPS(url),
+                  let host = url.host?.lowercased(), host.contains("."),
+                  host == tunnel.publicHost.lowercased(), !isGo(url),
+                  url.query == nil, url.fragment == nil else { continue }
+            return TunnelSelection(url: url, deviceId: candidate.deviceId)
+        }
+        return nil
     }
 
     private struct DevicesResponse: Decodable {
