@@ -223,10 +223,11 @@ final class CompletionNotifications: NSObject, UIApplicationDelegate, UNUserNoti
             guard signedIn, generation == expected else { return }
             let requested = enabled && allowed
             var id = installationId
+            let environment = pushEnvironment
             func registration() -> [String: Any] {
                 var body: [String: Any] = [
                     "installationId": id, "platform": "ios", "token": token,
-                    "environment": pushEnvironment, "enabled": requested
+                    "environment": environment, "enabled": requested
                 ]
                 if let revision = defaults.string(forKey: "push.revision") { body["previousRevision"] = revision }
                 return body
