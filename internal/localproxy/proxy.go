@@ -111,6 +111,11 @@ func start(targetURL, apiURL, publicURL string, issuer SessionIssuer, initial ha
 			req.Header.Set("X-Forwarded-Host", authority)
 			req.Header.Set("X-Forwarded-Proto", upstream.Scheme)
 			req.Header.Del("Forwarded")
+			if isMobileHTMLDocument(req) {
+				// Keep mobile page responses uncompressed so ModifyResponse can safely
+				// update the document viewport without touching assets or API traffic.
+				req.Header.Set("Accept-Encoding", "identity")
+			}
 			if !extension && req.Header.Get("Origin") != "" {
 				req.Header.Set("Origin", upstream.Scheme+"://"+authority)
 			}
@@ -122,6 +127,9 @@ func start(targetURL, apiURL, publicURL string, issuer SessionIssuer, initial ha
 			// This marker is reserved for Remote/frps infrastructure failures.
 			// A Harness response must never supply it, including application errors.
 			response.Header.Del(publicerror.Header)
+			if isMobileHTMLDocument(response.Request) {
+				constrainMobileDocumentViewport(response)
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
