@@ -64,6 +64,39 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private static let lightSelectionTint = UIColor(red: 36 / 255, green: 98 / 255, blue: 171 / 255, alpha: 1)
     private static let darkSelectionTint = UIColor(red: 139 / 255, green: 188 / 255, blue: 1, alpha: 1)
     private static let selectionBridge = "PenguinRemoteSelection"
+    private static let fixedHarnessViewportScript = #"""
+    (() => {
+        if (window.__penguinRemoteFixedHarnessViewport) return;
+        window.__penguinRemoteFixedHarnessViewport = true;
+
+        const enforce = () => {
+            const viewports = document.querySelectorAll('meta[name="viewport" i]');
+            if (viewports.length === 0) {
+                const parent = document.head || document.documentElement;
+                if (!parent) return;
+                const viewport = document.createElement("meta");
+                viewport.name = "viewport";
+                viewport.content = "width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no";
+                parent.appendChild(viewport);
+                return;
+            }
+
+            for (const viewport of viewports) {
+                const values = (viewport.content || "width=device-width, initial-scale=1")
+                    .split(",")
+                    .map(value => value.trim())
+                    .filter(value => !["minimum-scale", "maximum-scale", "user-scalable"].includes(value.split("=", 1)[0].trim().toLowerCase()));
+                values.push("minimum-scale=1", "maximum-scale=1", "user-scalable=no");
+                const content = values.join(", ");
+                if (viewport.content !== content) viewport.content = content;
+            }
+        };
+
+        enforce();
+        const observer = new MutationObserver(enforce);
+        observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["name", "content"] });
+    })();
+    """#
     private lazy var selectionScript: String? = {
         #if SWIFT_PACKAGE
         let bundle = Bundle.module
@@ -374,6 +407,13 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             )
         }
         if case .harness(let target) = destination {
+            if let scheme = target.scheme, let host = target.host {
+                let origin = String(reflecting: "\(scheme.lowercased())://\(host.lowercased())")
+                let source = "if (location.origin === \(origin)) {\n\(Self.fixedHarnessViewportScript)\n}"
+                webView.configuration.userContentController.addUserScript(
+                    WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+                )
+            }
             downloads.prepare(for: target)
             if let host = target.host, let notificationScript {
                 let origin = String(reflecting: "https://\(host.lowercased())")
