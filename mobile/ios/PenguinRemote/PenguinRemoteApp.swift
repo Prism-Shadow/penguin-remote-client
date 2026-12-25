@@ -33,13 +33,15 @@ private struct RemoteHome: View {
     @ScaledMetric(relativeTo: .body) private var smallTextSize = 13.0
     private var colors: FrostPalette { colorScheme == .dark ? .dark : .light }
 
-    private static let remoteMark: Image = {
-        if let path = Bundle.main.path(forResource: "PenguinRemoteMark", ofType: "png"),
+    private static let remoteMark = bundledImage("PenguinRemoteMark")
+
+    private static func bundledImage(_ name: String) -> Image {
+        if let path = Bundle.main.path(forResource: name, ofType: "png"),
            let image = UIImage(contentsOfFile: path) {
             return Image(uiImage: image)
         }
-        return Image("PenguinRemoteMark")
-    }()
+        return Image(name)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -264,9 +266,10 @@ private struct RemoteHome: View {
                     }
                     .foregroundStyle(colors.foreground)
                     Spacer(minLength: 13.5)
-                    Image("connection-\(state)-\(theme).png")
+                    Self.bundledImage("connection-\(state)-\(theme)")
+                        .renderingMode(.original)
                         .resizable()
-                        .scaledToFit()
+                        .aspectRatio(828.0 / 582.0, contentMode: .fit)
                         .frame(maxWidth: 275)
                         .accessibilityHidden(true)
                         .padding(.bottom, 13.5)
