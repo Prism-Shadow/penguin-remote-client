@@ -2,6 +2,9 @@
 "auth_center_language" = "en";
 "tagline" = "Your desktop Harness, on your phone.";
 "sign_in" = "Sign in to Penguin Go";
+"privacy_policy" = "Privacy Policy";
+"delete_account" = "Delete Account";
+"browser_unavailable" = "Could not open the browser.";
 "sign_out" = "Sign out";
 "cancel" = "Cancel";
 "back" = "Back";

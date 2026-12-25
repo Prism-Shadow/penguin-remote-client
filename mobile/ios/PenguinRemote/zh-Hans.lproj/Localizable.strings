@@ -2,6 +2,9 @@
 "auth_center_language" = "zh-CN";
 "tagline" = "从手机继续使用你电脑上的 Harness。";
 "sign_in" = "登录 Penguin Go";
+"privacy_policy" = "隐私政策";
+"delete_account" = "注销账号";
+"browser_unavailable" = "无法打开系统浏览器。";
 "sign_out" = "退出登录";
 "cancel" = "取消";
 "back" = "返回";

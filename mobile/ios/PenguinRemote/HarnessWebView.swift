@@ -56,8 +56,10 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         return try? String(contentsOf: url, encoding: .utf8)
     }()
     @Published private(set) var screen: Screen = .signIn(nil)
+    @Published private(set) var sessionConfirmed = false
     @Published var loginNotice = false
     @Published var notificationReloadNotice = false
+    @Published var browserUnavailable = false
     @Published var downloadFailed = false
     @Published var downloadBusy = false
     @Published private(set) var selectionTint = RemoteBrowser.lightSelectionTint
@@ -210,11 +212,13 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     func connect() {
+        sessionConfirmed = false
         notifications.beginProbe()
         load(RemoteWebFlow.landingURL, destination: .devices)
     }
 
     func signIn() {
+        sessionConfirmed = false
         load(RemoteWebFlow.loginURL, destination: .signIn, timeoutInterval: Self.loginPageTimeoutSeconds)
         waitForLoginPage()
     }
@@ -345,6 +349,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     func signOut() {
+        sessionConfirmed = false
         remotePushTarget = nil
         currentDeviceId = nil
         currentAccountId = nil
@@ -512,10 +517,12 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 if pendingPushTap && !notifications.confirmTap(account: account) { remotePushTarget = nil }
                 pendingPushTap = false
                 guard let body = response["body"] as? String,
-                      let data = (body as NSString).data(using: String.Encoding.utf8.rawValue),
-                      let selection = try RemoteWebFlow.tunnelSelection(from: data, deviceId: remotePushTarget?.0) else {
-                    return showOffline()
+                      let data = (body as NSString).data(using: String.Encoding.utf8.rawValue) else {
+                    return showConnectionFailure()
                 }
+                let selection = try RemoteWebFlow.tunnelSelection(from: data, deviceId: remotePushTarget?.0)
+                sessionConfirmed = true
+                guard let selection else { return showOffline() }
                 let tunnel = selection.url
                 currentDeviceId = selection.deviceId
                 notifications.authenticated(device: selection.deviceId, account: account)
@@ -529,6 +536,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 if page == nil { notificationPage = nil }
                 load(page ?? tunnel, destination: .harness(tunnel))
             case 401:
+                sessionConfirmed = false
                 notifications.authLost()
                 currentAccountId = nil
                 remotePushTarget = nil
@@ -536,6 +544,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 unloadPage()
                 screen = .signIn(nil)
             case 403:
+                // The devices endpoint checks the session before Remote permissions.
+                sessionConfirmed = true
                 showAccessDenied()
             default:
                 showConnectionFailure()
@@ -569,7 +579,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                action.request.httpMethod == "GET", !RemoteWebFlow.isSameOrigin(url, as: target),
                !RemoteWebFlow.isGatewayLogin(url, for: target), RemoteWebFlow.isBrowserLink(url) {
                 decisionHandler(.cancel)
-                UIApplication.shared.open(url)
+                openSystemBrowser(url)
                 return
             }
         }
@@ -666,7 +676,13 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         if RemoteWebFlow.isSameOrigin(url, as: target) || RemoteWebFlow.isGatewayLogin(url, for: target) {
             pendingNavigation = webView.load(request)
         } else if RemoteWebFlow.isBrowserLink(url) {
-            UIApplication.shared.open(url)
+            openSystemBrowser(url)
+        }
+    }
+
+    func openSystemBrowser(_ url: URL) {
+        UIApplication.shared.open(url) { [weak self] opened in
+            if !opened { self?.browserUnavailable = true }
         }
     }
 
@@ -708,6 +724,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 if gatewaySigningIn { waitForLoginPage() }
             } else if RemoteWebFlow.isGatewayLogin(url, for: target) {
                 if !gatewaySigningIn {
+                    sessionConfirmed = false
                     gatewaySigningIn = true
                     waitForLoginPage()
                 }
@@ -807,6 +824,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             if RemoteWebFlow.isSameOrigin(url, as: target) {
                 stopWaitingForLoginPage()
                 gatewaySigningIn = false
+                sessionConfirmed = true
                 didOpenHarness = true
                 if pendingNavigation === navigation, let page = notificationPage,
                    RemoteWebFlow.isSameOrigin(url, as: page), url.path == page.path {

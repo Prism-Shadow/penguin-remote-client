@@ -7,6 +7,7 @@
     <color name="penguin_muted">#686C71</color>
     <color name="penguin_accent">@color/penguin_foreground</color>
     <color name="penguin_accent_foreground">#FFFFFF</color>
+    <color name="penguin_line">#E9EAEC</color>
     <color name="penguin_line_emphasis">#D0D3D6</color>
     <color name="penguin_danger_foreground">#C72D06</color>
     <color name="penguin_danger_surface">#FCEBE8</color>

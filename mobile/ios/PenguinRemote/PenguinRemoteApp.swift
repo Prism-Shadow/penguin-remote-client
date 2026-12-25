@@ -95,6 +95,9 @@ private struct RemoteHome: View {
         } message: {
             Text("notification_reload_detail")
         }
+        .alert("browser_unavailable", isPresented: $browser.browserUnavailable) {
+            Button("ok") {}
+        }
         .alert("download_failed", isPresented: $browser.downloadFailed) {
             Button("ok") {}
         }
@@ -140,18 +143,10 @@ private struct RemoteHome: View {
         case .signIn(let message):
             signInPage(message: message)
         case .connectionOptions:
-            nativePage(alignment: .center) {
-                heading("connection_options")
-                nativeActions(primaryTitle: "resume_harness", primaryAction: browser.resumeHarness,
-                              showReconnect: true)
-            }
-            .multilineTextAlignment(.center)
+            connectionPage(title: "connection_options", primaryTitle: "resume_harness",
+                           primaryAction: browser.resumeHarness, showReconnect: true)
         case .unavailable(let title, let detail):
-            nativePage {
-                heading(title)
-                description(detail).padding(.top, 9)
-                nativeActions(primaryTitle: "retry", primaryAction: browser.connect, showReconnect: false)
-            }
+            connectionPage(title: title, detail: detail, primaryTitle: "retry", primaryAction: browser.connect)
         case .webLogin, .harness:
             EmptyView()
         }
@@ -183,6 +178,7 @@ private struct RemoteHome: View {
                 Button("sign_in", action: browser.signIn)
                     .buttonStyle(FrostButtonStyle(variant: .primary, colors: colors, fontSize: bodySize))
                     .padding(.top, 22.5)
+                privacyLink.padding(.top, 9)
             }
             .multilineTextAlignment(.center)
         }
@@ -226,25 +222,114 @@ private struct RemoteHome: View {
             .lineSpacing(fontSize * 0.2)
     }
 
-    private func nativeActions(primaryTitle: LocalizedStringKey, primaryAction: @escaping () -> Void,
-                               showReconnect: Bool) -> some View {
-        VStack(spacing: 9) {
-            Button(primaryTitle, action: primaryAction)
-                .buttonStyle(FrostButtonStyle(variant: .primary, colors: colors, fontSize: bodySize))
-            if showReconnect {
-                Button("reconnect", action: browser.connect)
-                    .buttonStyle(FrostButtonStyle(variant: .secondary, colors: colors, fontSize: bodySize))
-            }
-            Button("sign_out", role: .destructive, action: browser.signOut)
-                .buttonStyle(FrostButtonStyle(variant: .danger, colors: colors, fontSize: bodySize))
+    private var privacyLink: some View {
+        browserLink("privacy_policy", url: URL(string: "https://go.penguin.ooo/privacy/remote")!, color: colors.muted)
+    }
+
+    private var deleteAccountLink: some View {
+        browserLink("delete_account", url: URL(string: "https://qying.site/account-deletion")!, color: colors.danger)
+    }
+
+    private func browserLink(_ title: LocalizedStringKey, url: URL, color: Color) -> some View {
+        Button {
+            browser.openSystemBrowser(url)
+        } label: {
+            Text(title)
+                .font(.system(size: bodySize * 14 / 15, weight: .medium))
+                .foregroundStyle(color)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .contentShape(Rectangle())
         }
-        .padding(.top, 22.5)
+        .buttonStyle(.plain)
+    }
+
+    private func connectionPage(title: LocalizedStringKey, detail: LocalizedStringKey? = nil,
+                                primaryTitle: LocalizedStringKey, primaryAction: @escaping () -> Void,
+                                showReconnect: Bool = false) -> some View {
+        let state = showReconnect ? "options" : "failure"
+        let theme = colorScheme == .dark ? "dark" : "light"
+        return GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: 0) {
+                    HStack(spacing: 9) {
+                        Self.remoteMark
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 32, height: 32)
+                            .accessibilityHidden(true)
+                        Text("app_name").font(.system(size: bodySize, weight: .semibold))
+                    }
+                    .foregroundStyle(colors.foreground)
+                    Spacer(minLength: 13.5)
+                    Image("connection-\(state)-\(theme).png")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 275)
+                        .accessibilityHidden(true)
+                        .padding(.bottom, 13.5)
+                    heading(title)
+                    if let detail {
+                        description(detail)
+                            .frame(maxWidth: 294)
+                            .padding(.top, 9)
+                    }
+                    VStack(spacing: 9) {
+                        Button(action: primaryAction) {
+                            HStack(spacing: 9) {
+                                Text(primaryTitle)
+                                Image(systemName: showReconnect ? "arrow.right" : "arrow.counterclockwise")
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .buttonStyle(FrostButtonStyle(variant: .primary, colors: colors, fontSize: bodySize))
+                        if showReconnect {
+                            Button("reconnect", action: browser.connect)
+                                .buttonStyle(FrostButtonStyle(variant: .secondary, colors: colors, fontSize: bodySize))
+                        }
+                        Button("sign_out", role: .destructive, action: browser.signOut)
+                            .buttonStyle(FrostButtonStyle(variant: .ghost, colors: colors, fontSize: bodySize))
+                    }
+                    .padding(.top, 27)
+                    Spacer(minLength: 27)
+                    connectionFooter
+                }
+                .frame(maxWidth: 420)
+                .padding(.horizontal, 27)
+                .padding(.vertical, 13.5)
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                .multilineTextAlignment(.center)
+            }
+        }
+    }
+
+    private var connectionFooter: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(colors.line).frame(height: 1)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 9) {
+                    privacyLink
+                    if browser.sessionConfirmed {
+                        Rectangle().fill(colors.line).frame(width: 1, height: 13)
+                        deleteAccountLink
+                    }
+                }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(spacing: 0) {
+                    privacyLink
+                    if browser.sessionConfirmed { deleteAccountLink }
+                }
+            }
+            .padding(.top, 9)
+        }
     }
 }
 
 private struct FrostButtonStyle: ButtonStyle {
     enum Variant {
-        case primary, secondary, danger
+        case primary, secondary, ghost
     }
 
     let variant: Variant
@@ -259,9 +344,9 @@ private struct FrostButtonStyle: ButtonStyle {
             .padding(.horizontal, 18)
             .padding(.vertical, 9)
             .frame(maxWidth: .infinity, minHeight: 48)
-            .background(variant == .primary ? colors.accent : colors.surface, in: Capsule())
+            .background(fill, in: Capsule())
             .overlay {
-                if variant != .primary {
+                if variant == .secondary {
                     Capsule().strokeBorder(colors.line, lineWidth: 1)
                 }
             }
@@ -269,11 +354,19 @@ private struct FrostButtonStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.86 : 1)
     }
 
+    private var fill: Color {
+        switch variant {
+        case .primary: colors.accent
+        case .secondary: colors.surface
+        case .ghost: .clear
+        }
+    }
+
     private var ink: Color {
         switch variant {
         case .primary: colors.accentForeground
         case .secondary: colors.foreground
-        case .danger: colors.danger
+        case .ghost: colors.muted
         }
     }
 }

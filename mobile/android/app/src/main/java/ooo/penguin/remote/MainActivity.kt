@@ -70,6 +70,9 @@ class MainActivity : Activity() {
     private var destination: Destination = Destination.Idle
     private var pendingLanguageSync: Any? = null
     private var mainPage: Uri? = null
+    private var mainFrameStarted = false
+    private var pendingPageFinish: Uri? = null
+    private var pendingMainHttpError: Runnable? = null
     private var lastHarnessPage: Uri? = null
     private var resumePage: Uri? = null
     private var remotePushTarget: Pair<String, String>? = null
@@ -79,6 +82,7 @@ class MainActivity : Activity() {
     private var notificationReloadDialog: AlertDialog? = null
     private var pendingNotificationPage: Uri? = null
     private var gatewaySigningIn = false
+    private var sessionConfirmed = false
     private var harnessOpened = false
     private var showingConnectionOptions = false
     private var systemBackCallback: OnBackInvokedCallback? = null
@@ -259,7 +263,7 @@ class MainActivity : Activity() {
 
     private fun createBrowser() {
         webView = WebView(android.view.ContextThemeWrapper(this, R.style.Theme_PenguinRemote_WebView))
-        screen = RemoteScreen(this, webView)
+        screen = RemoteScreen(this, webView, ::openSystemBrowser)
         configureWebView()
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         WebViewCompat.addWebMessageListener(
@@ -287,6 +291,12 @@ class MainActivity : Activity() {
             WebViewCompat.addDocumentStartJavaScript(browser, selectionScript, setOf("*"))
         }
         browser.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (newProgress == 100 && view === webView) {
+                    pendingPageFinish?.let { finishLoadedPage(view, it) }
+                }
+            }
+
             override fun onPermissionRequest(request: PermissionRequest) {
                 if (browser !== webView || !hasWindowFocus() || requestingMicrophonePermission ||
                     pendingMicrophoneRequest != null || !canRequestMicrophone(request) ||
@@ -356,6 +366,17 @@ class MainActivity : Activity() {
             }
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                // A reload can reuse the URL and stall before onPageStarted. Enqueue this
+                // boundary before Chromium can deliver the new response on the UI thread.
+                if (request.isForMainFrame) {
+                    handler.post {
+                        if (!isDestroyed && isCurrentMainRequest(view, request)) resetMainFrame()
+                    }
+                }
+                return null
+            }
+
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (view === webView) recoverBrowser(view)
                 return true
@@ -384,15 +405,18 @@ class MainActivity : Activity() {
                 completionNotifications.cancelPermissionReply()
                 downloads.cancelTransfer()
                 if (url == "about:blank" && destination != Destination.Idle) return
-                if (!acceptMainNavigation(Uri.parse(url))) view.stopLoading()
+                if (!acceptMainNavigation(Uri.parse(url))) {
+                    view.stopLoading()
+                    return
+                }
+                // On some WebViews the new response's HTTP error arrives before its first start.
+                if (mainFrameStarted) clearMainHttpError()
+                pendingPageFinish = null
+                mainFrameStarted = true
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                val uri = Uri.parse(url)
-                if (view === webView && uri == mainPage && url == view.url) {
-                    view.evaluateJavascript(selectionScript, null)
-                    finishMainNavigation(uri)
-                }
+                finishLoadedPage(view, Uri.parse(url))
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
@@ -409,13 +433,57 @@ class MainActivity : Activity() {
                 view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse
             ) {
                 if (!isCurrentMainRequest(view, request) || (harnessOpened && !isLogin())) return
-                if (!fallBackFromMissingPage(request.url, errorResponse.statusCode)) showNavigationFailure()
+                // Navigating inside Chromium's HTTP error callback can crash WebView. Prefer
+                // onPageFinished, but don't wait for stalled resources on an error document.
+                if (pendingMainHttpError != null) return
+                val page = mainPage ?: return
+                val status = errorResponse.statusCode
+                pendingMainHttpError = object : Runnable {
+                    override fun run() {
+                        if (pendingMainHttpError !== this || view !== webView || mainPage != page) return
+                        clearMainHttpError()
+                        if (!fallBackFromMissingPage(page, status)) showNavigationFailure()
+                    }
+                }.also { handler.postDelayed(it, HTTP_ERROR_GRACE_MS) }
             }
         }
     }
 
     private fun isCurrentMainRequest(view: WebView, request: WebResourceRequest): Boolean =
         view === webView && request.isForMainFrame && request.url.withoutFragment() == mainPage?.withoutFragment()
+
+    private fun finishLoadedPage(view: WebView, page: Uri) {
+        if (view !== webView || !mainFrameStarted || page != mainPage || page.toString() != view.url) return
+        // A late finish from a previous load can have the same URL. Wait for the
+        // current load to complete, even if progress reaches 100 after onPageFinished.
+        if (view.progress < 100) {
+            pendingPageFinish = page
+            return
+        }
+        // Progress and the real finish can both signal completion for this frame.
+        mainFrameStarted = false
+        pendingPageFinish = null
+        if (consumeMainHttpError()) return
+        view.evaluateJavascript(selectionScript, null)
+        finishMainNavigation(page)
+    }
+
+    private fun resetMainFrame() {
+        pendingPageFinish = null
+        mainFrameStarted = false
+        clearMainHttpError()
+    }
+
+    private fun clearMainHttpError() {
+        pendingMainHttpError?.let(handler::removeCallbacks)
+        pendingMainHttpError = null
+    }
+
+    private fun consumeMainHttpError(): Boolean {
+        val error = pendingMainHttpError ?: return false
+        error.run()
+        return true
+    }
 
     private fun fallBackFromMissingPage(url: Uri, status: Int): Boolean {
         if (status != 404 && status != 410) return false
@@ -594,7 +662,7 @@ class MainActivity : Activity() {
         if (oldPopup != null) handler.post { if (popup === oldPopup) closePopup() }
         destroyBrowser(deadView)
         createBrowser()
-        screen.unavailable(R.string.webview_closed, R.string.webview_closed_detail, ::connect, ::signOut)
+        screen.unavailable(R.string.webview_closed, R.string.webview_closed_detail, sessionConfirmed, ::connect, ::signOut)
     }
 
     private fun openSystemBrowser(url: Uri) {
@@ -602,11 +670,18 @@ class MainActivity : Activity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, R.string.browser_unavailable, Toast.LENGTH_SHORT).show()
+            showBrowserUnavailable()
+        } catch (_: SecurityException) {
+            showBrowserUnavailable()
         }
     }
 
+    private fun showBrowserUnavailable() {
+        Toast.makeText(this, R.string.browser_unavailable, Toast.LENGTH_SHORT).show()
+    }
+
     private fun showSignIn(message: Int? = null) {
+        sessionConfirmed = false
         unload()
         screen.signIn(message) { open(RemoteWebFlow.loginUrl, Destination.SignIn) }
     }
@@ -616,6 +691,7 @@ class MainActivity : Activity() {
             WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
 
     private fun connect() {
+        sessionConfirmed = false
         RemotePush.beginProbe(applicationContext)
         open(RemoteWebFlow.LANDING_URL, Destination.Devices)
     }
@@ -732,6 +808,7 @@ class MainActivity : Activity() {
         updateSystemBack()
         screen.progress(isLogin) { showSignIn() }
         timeout = Runnable {
+            if (consumeMainHttpError()) return@Runnable
             if (isLogin) showSignIn(R.string.login_timeout) else showConnectionFailure()
         }.also { handler.postDelayed(it, PAGE_TIMEOUT_MS) }
     }
@@ -774,6 +851,7 @@ class MainActivity : Activity() {
         deviceProbe = null
         destination = Destination.Idle
         mainPage = null
+        resetMainFrame()
         lastHarnessPage = null
         gatewaySigningIn = false
         harnessOpened = false
@@ -808,6 +886,7 @@ class MainActivity : Activity() {
                 }
                 RemoteWebFlow.isGatewayLogin(url, target.target) -> {
                     if (!gatewaySigningIn) {
+                        sessionConfirmed = false
                         gatewaySigningIn = true
                         waitForPage(true)
                     }
@@ -823,6 +902,7 @@ class MainActivity : Activity() {
                 !gatewaySigningIn -> return false
             }
         }
+        if (mainPage != url) resetMainFrame()
         mainPage = url
         return true
     }
@@ -845,6 +925,7 @@ class MainActivity : Activity() {
             is Destination.Harness -> if (RemoteWebFlow.sameOrigin(url, target.target)) {
                 clearTimeout()
                 gatewaySigningIn = false
+                sessionConfirmed = true
                 harnessOpened = true
                 resumePage = null
                 lastHarnessPage = url
@@ -899,6 +980,7 @@ class MainActivity : Activity() {
                     showSignIn()
                 }
                 403 -> {
+                    // The devices endpoint checks the session before Remote permissions.
                     rememberSession(true)
                     showUnavailable(R.string.access_denied, R.string.access_denied_detail)
                 }
@@ -932,15 +1014,17 @@ class MainActivity : Activity() {
 
     private fun showUnavailable(title: Int, detail: Int) {
         unload()
-        screen.unavailable(title, detail, ::connect, ::signOut)
+        screen.unavailable(title, detail, sessionConfirmed, ::connect, ::signOut)
     }
 
     private fun rememberSession(present: Boolean) {
+        sessionConfirmed = present
         preferences.edit().putBoolean(SESSION_HINT, present).apply()
         CookieManager.getInstance().flush()
     }
 
     private fun signOut() {
+        sessionConfirmed = false
         unload()
         screen.progress(false) {}
         RemotePush.logout(applicationContext) { finishLocalSignOut() }
@@ -1020,6 +1104,7 @@ class MainActivity : Activity() {
         updateSystemBack()
         cancelMicrophoneRequest()
         screen.connectionOptions(
+            sessionConfirmed = sessionConfirmed,
             resume = {
                 showingConnectionOptions = false
                 updateSystemBack()
@@ -1053,6 +1138,7 @@ class MainActivity : Activity() {
         const val CONNECTION_BRIDGE = "PenguinRemoteConnection"
         const val MICROPHONE_BRIDGE = "PenguinRemoteMicrophone"
         const val REQUEST_MICROPHONE = 1000
+        const val HTTP_ERROR_GRACE_MS = 1_000L
         const val PAGE_TIMEOUT_MS = 20_000L
         const val POPUP_TIMEOUT_MS = 60_000L
         const val SESSION_HINT = "session_may_exist"
