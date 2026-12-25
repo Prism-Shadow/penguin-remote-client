@@ -320,6 +320,21 @@ def verify_executable(executable):
                 f"Each exported Mach-O slice must use iOS SDK {MIN_DISTRIBUTION_MAJOR} or later.")
 
 
+def verify_connection_illustrations(app):
+    # Decode the packaged PNGs to uncompressed pixels outside the signed bundle.
+    with tempfile.TemporaryDirectory() as temp:
+        for page in ("options", "failure"):
+            for theme in ("light", "dark"):
+                path = app / f"connection-{page}-{theme}.png"
+                require(path.is_file() and path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"),
+                        f"Missing or invalid connection illustration: {path.name}")
+                bitmap = Path(temp) / f"{path.stem}.bmp"
+                run_tool(f"Decode {path.name}", "/usr/bin/sips", "-s", "format", "bmp", path, "--out", bitmap)
+                require(bitmap.is_file() and bitmap.stat().st_size > 0,
+                        f"No decoded bitmap for {path.name}")
+    print("Decoded light and dark illustrations for connection options and failure in the app bundle.", flush=True)
+
+
 def verify_app_icon(app, info):
     icons = info.get("CFBundleIcons", {})
     primary = icons.get("CFBundlePrimaryIcon", {}) if isinstance(icons, dict) else {}
@@ -350,6 +365,7 @@ def verify_ipa(ipa, temp, profile_data, app_id, certificate, build_number):
     require(len(apps) == 1 and apps[0].is_dir(), "The IPA must contain exactly one top-level app in Payload.")
     app = apps[0]
     verify_privacy_manifest(app, artifact="signed IPA app bundle")
+    verify_connection_illustrations(app)
     run_tool("Strictly verify the exported code signature", "codesign", "--verify", "--deep", "--strict", app)
 
     info = read_plist((app / "Info.plist").read_bytes(), "Exported Info.plist")
