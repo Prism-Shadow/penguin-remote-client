@@ -4,6 +4,8 @@
     <string name="auth_center_language">en</string>
     <string name="tagline">Your desktop Harness, on your phone.</string>
     <string name="sign_in">Sign in to Penguin Go</string>
+    <string name="privacy_policy">Privacy Policy</string>
+    <string name="delete_account">Delete Account</string>
     <string name="sign_out">Sign out</string>
     <string name="cancel">Cancel</string>
     <string name="retry">Try again</string>

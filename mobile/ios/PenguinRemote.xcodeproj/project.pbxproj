@@ -19,6 +19,10 @@
 		01000000000000000000000B /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000002 /* InfoPlist.strings */; };
 		01000000000000000000000C /* web-selection.js in Resources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000000F /* web-selection.js */; };
 		01000000000000000000000D /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000010 /* PrivacyInfo.xcprivacy */; };
+		01000000000000000000000E /* connection-failure-dark.png in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000011 /* connection-failure-dark.png */; };
+		01000000000000000000000F /* connection-failure-light.png in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000012 /* connection-failure-light.png */; };
+		010000000000000000000010 /* connection-options-dark.png in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000013 /* connection-options-dark.png */; };
+		010000000000000000000011 /* connection-options-light.png in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000014 /* connection-options-light.png */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -38,6 +42,10 @@
 		02000000000000000000000E /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		02000000000000000000000F /* web-selection.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "web-selection.js"; path = "Resources/web-selection.js"; sourceTree = "<group>"; };
 		020000000000000000000010 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		020000000000000000000011 /* connection-failure-dark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "connection-failure-dark.png"; path = "Resources/connection-failure-dark.png"; sourceTree = "<group>"; };
+		020000000000000000000012 /* connection-failure-light.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "connection-failure-light.png"; path = "Resources/connection-failure-light.png"; sourceTree = "<group>"; };
+		020000000000000000000013 /* connection-options-dark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "connection-options-dark.png"; path = "Resources/connection-options-dark.png"; sourceTree = "<group>"; };
+		020000000000000000000014 /* connection-options-light.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "connection-options-light.png"; path = "Resources/connection-options-light.png"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -56,6 +64,10 @@
 				020000000000000000000002 /* HarnessWebView.swift */,
 				020000000000000000000003 /* RemoteWebFlow.swift */,
 				020000000000000000000004 /* Assets.xcassets */,
+				020000000000000000000014 /* connection-options-light.png */,
+				020000000000000000000013 /* connection-options-dark.png */,
+				020000000000000000000012 /* connection-failure-light.png */,
+				020000000000000000000011 /* connection-failure-dark.png */,
 				020000000000000000000006 /* connection-menu.js */,
 				020000000000000000000007 /* CompletionNotifications.swift */,
 				020000000000000000000008 /* harness-notifications.js */,
@@ -107,6 +119,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				010000000000000000000004 /* Assets.xcassets in Resources */,
+				010000000000000000000011 /* connection-options-light.png in Resources */,
+				010000000000000000000010 /* connection-options-dark.png in Resources */,
+				01000000000000000000000F /* connection-failure-light.png in Resources */,
+				01000000000000000000000E /* connection-failure-dark.png in Resources */,
 				010000000000000000000005 /* connection-menu.js in Resources */,
 				010000000000000000000007 /* harness-notifications.js in Resources */,
 				010000000000000000000009 /* harness-download.js in Resources */,

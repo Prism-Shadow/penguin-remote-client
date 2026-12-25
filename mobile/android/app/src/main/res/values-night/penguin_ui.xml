@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Match the native iOS Frost dark palette. -->
+    <bool name="penguin_light_bars">false</bool>
+    <color name="penguin_canvas">#1B1C1E</color>
+    <color name="penguin_surface">#232426</color>
+    <color name="penguin_foreground">#E4E4E5</color>
+    <color name="penguin_muted">#ADAEB0</color>
+    <color name="penguin_accent">#F5F5F6</color>
+    <color name="penguin_accent_foreground">#111214</color>
+    <color name="penguin_line">#12FFFFFF</color>
+    <color name="penguin_line_emphasis">#29FFFFFF</color>
+    <color name="penguin_danger_foreground">#F0765A</color>
+    <color name="penguin_danger_surface">#29E94E2A</color>
+    <color name="penguin_accent_feedback">#24111214</color>
+    <color name="penguin_control_feedback">#14E4E4E5</color>
+    <color name="penguin_danger_feedback">#19F0765A</color>
+</resources>

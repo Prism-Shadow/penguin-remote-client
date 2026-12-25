@@ -2,10 +2,21 @@ package ooo.penguin.remote
 
 import android.app.Activity
 import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.DynamicDrawableSpan
+import android.text.style.ImageSpan
+import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -20,11 +31,15 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Space
 import android.widget.TextView
+import java.lang.ref.WeakReference
+import java.util.concurrent.Executors
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 internal class RemoteScreen(
     private val activity: Activity,
     private val webView: WebView,
+    private val openBrowser: (Uri) -> Unit,
 ) {
     private val root = column()
     private val bar = FrameLayout(activity).apply {
@@ -73,12 +88,7 @@ internal class RemoteScreen(
                 tagline.setLineHeight(dimension(lineHeight))
             }
         }
-        val image = ImageView(activity).apply { setImageResource(R.drawable.penguin_remote) }
-        val logoSize = dp(104)
-        val logoLayout = LinearLayout.LayoutParams(logoSize, logoSize).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-        }
-        content.addView(image, logoLayout)
+        addMark(content, 104)
         content.addView(title, marginTop(R.dimen.penguin_space_4))
         content.addView(tagline, marginTop(R.dimen.penguin_space_2))
         if (message != null) {
@@ -92,14 +102,15 @@ internal class RemoteScreen(
             content.addView(notice, marginTop(R.dimen.penguin_space_3))
         }
         content.addView(button(R.string.sign_in, ButtonVariant.PRIMARY, action), marginTop(R.dimen.penguin_space_5))
+        content.addView(privacyLink(), marginTop(R.dimen.penguin_space_2))
     }
 
-    fun unavailable(title: Int, detail: Int, retry: () -> Unit, signOut: () -> Unit) {
-        val content = showPanel()
-        content.addView(heading(title))
-        content.addView(label(detail), marginTop(R.dimen.penguin_space_2))
-        content.addView(button(R.string.retry, ButtonVariant.PRIMARY, retry), marginTop(R.dimen.penguin_space_5))
-        content.addView(button(R.string.sign_out, ButtonVariant.DANGER, signOut), marginTop(R.dimen.penguin_space_2))
+    fun unavailable(title: Int, detail: Int, sessionConfirmed: Boolean, retry: () -> Unit, signOut: () -> Unit) {
+        val content = connectionPanel(title, failed = true)
+        val message = label(detail).apply { gravity = Gravity.CENTER }
+        content.addView(message, marginTop(R.dimen.penguin_space_2))
+        content.addView(connectionButton(R.string.retry, R.drawable.ic_retry, retry), marginTop(R.dimen.penguin_space_6))
+        addAccountActions(content, sessionConfirmed, signOut)
     }
 
     fun progress(isLogin: Boolean, cancel: () -> Unit) {
@@ -129,13 +140,105 @@ internal class RemoteScreen(
         showPage()
     }
 
-    fun connectionOptions(resume: () -> Unit, reconnect: () -> Unit, signOut: () -> Unit) {
-        val content = showPanel()
-        val title = heading(R.string.connection_options).apply { gravity = Gravity.CENTER }
-        content.addView(title)
-        content.addView(button(R.string.resume_harness, ButtonVariant.PRIMARY, resume), marginTop(R.dimen.penguin_space_5))
+    fun connectionOptions(sessionConfirmed: Boolean, resume: () -> Unit, reconnect: () -> Unit, signOut: () -> Unit) {
+        val content = connectionPanel(R.string.connection_options, failed = false)
+        content.addView(connectionButton(R.string.resume_harness, R.drawable.ic_continue, resume), marginTop(R.dimen.penguin_space_6))
         content.addView(button(R.string.reconnect, ButtonVariant.SECONDARY, reconnect), marginTop(R.dimen.penguin_space_2))
-        content.addView(button(R.string.sign_out, ButtonVariant.DANGER, signOut), marginTop(R.dimen.penguin_space_2))
+        addAccountActions(content, sessionConfirmed, signOut)
+    }
+
+    private fun addMark(content: LinearLayout, size: Int) {
+        val image = ImageView(activity).apply { setImageResource(R.drawable.penguin_remote) }
+        content.addView(image, LinearLayout.LayoutParams(dp(size), dp(size)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+    }
+
+    private fun connectionPanel(title: Int, failed: Boolean): LinearLayout {
+        val content = showPanel(fillHeight = true)
+        val brand = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER
+            addMark(this, 32)
+            val name = label(R.string.app_name, color = R.color.penguin_foreground).apply {
+                typeface = mediumTypeface
+            }
+            addView(name, LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                marginStart = dimension(R.dimen.penguin_space_2)
+            })
+        }
+        content.addView(brand, LinearLayout.LayoutParams(MATCH, WRAP))
+        content.addView(Space(activity), LinearLayout.LayoutParams(MATCH, dimension(R.dimen.penguin_space_3), 1f))
+
+        val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val theme = if (night == Configuration.UI_MODE_NIGHT_YES) "dark" else "light"
+        val state = if (failed) "failure" else "options"
+        val illustration = object : ImageView(activity) {
+            // Reserve the artwork's aspect ratio before the first background decode completes.
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val width = resolveSize(dp(275), widthMeasureSpec)
+                val height = (width * 582f / 828f).roundToInt()
+                setMeasuredDimension(width, resolveSize(height, heightMeasureSpec))
+            }
+        }
+        ConnectionArtwork.bind(illustration, "connection-$state-$theme.png")
+        content.addView(illustration, LinearLayout.LayoutParams(WRAP, WRAP).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+        val heading = heading(title).apply { gravity = Gravity.CENTER }
+        content.addView(heading, marginTop(R.dimen.penguin_space_3))
+        return content
+    }
+
+    private fun connectionButton(id: Int, icon: Int, action: () -> Unit) =
+        button(id, ButtonVariant.PRIMARY, action).apply {
+            val image = activity.getDrawable(icon)!!.mutate()
+            image.setTint(currentTextColor)
+            image.setBounds(0, 0, dp(17), dp(17))
+            val alignment = if (android.os.Build.VERSION.SDK_INT >= 29) DynamicDrawableSpan.ALIGN_CENTER
+                else DynamicDrawableSpan.ALIGN_BASELINE
+            val title = activity.getString(id)
+            contentDescription = title
+            text = SpannableString("$title  \uFFFC").apply {
+                setSpan(ImageSpan(image, alignment), length - 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+
+    private fun addAccountActions(content: LinearLayout, sessionConfirmed: Boolean, signOut: () -> Unit) {
+        content.addView(button(R.string.sign_out, ButtonVariant.GHOST, signOut), marginTop(R.dimen.penguin_space_2))
+        content.addView(Space(activity), LinearLayout.LayoutParams(MATCH, dimension(R.dimen.penguin_space_6), 1f))
+        val divider = View(activity).apply { setBackgroundResource(R.color.penguin_line) }
+        content.addView(divider, LinearLayout.LayoutParams(MATCH, dimension(R.dimen.penguin_line_width)))
+        val privacy = privacyLink()
+        val separator = View(activity).apply { setBackgroundResource(R.color.penguin_line_emphasis) }
+        val delete = button(R.string.delete_account, ButtonVariant.DANGER_LINK) {
+            openBrowser(Uri.parse("https://qying.site/account-deletion"))
+        }
+        val links = object : LinearLayout(activity) {
+            override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+                val required = desiredWidth(privacy) + if (sessionConfirmed) desiredWidth(delete) + dp(19) else 0f
+                orientation = if (required > MeasureSpec.getSize(widthSpec)) VERTICAL else HORIZONTAL
+                separator.visibility = if (orientation == HORIZONTAL) VISIBLE else GONE
+                super.onMeasure(widthSpec, heightSpec)
+            }
+
+            private fun desiredWidth(button: Button) =
+                Layout.getDesiredWidth(button.text, button.paint) + button.paddingLeft + button.paddingRight
+        }.apply {
+            gravity = Gravity.CENTER
+            addView(privacy, LinearLayout.LayoutParams(WRAP, WRAP))
+            if (sessionConfirmed) {
+                addView(separator, LinearLayout.LayoutParams(dimension(R.dimen.penguin_line_width), dp(13)).apply {
+                    marginStart = dimension(R.dimen.penguin_space_2)
+                    marginEnd = marginStart
+                })
+                addView(delete, LinearLayout.LayoutParams(WRAP, WRAP))
+            }
+        }
+        content.addView(links, marginTop(R.dimen.penguin_space_2))
+    }
+
+    private fun privacyLink() = button(R.string.privacy_policy, ButtonVariant.GHOST) {
+        openBrowser(Uri.parse("https://go.penguin.ooo/privacy/remote"))
     }
 
     private fun showLoginHeader(cancel: () -> Unit) {
@@ -182,17 +285,19 @@ internal class RemoteScreen(
 
     private fun showPage() {
         overlay.visibility = View.GONE
+        overlay.removeAllViews()
         webView.visibility = View.VISIBLE
     }
 
-    private fun showPanel(configureForWidth: ((Int) -> Unit)? = null): LinearLayout {
+    private fun showPanel(fillHeight: Boolean = false, configureForWidth: ((Int) -> Unit)? = null): LinearLayout {
         bar.visibility = View.GONE
         webView.visibility = View.INVISIBLE
         overlay.visibility = View.VISIBLE
         overlay.removeAllViews()
         val scroll = ScrollView(activity).apply { isFillViewport = true }
         val inset = dimension(R.dimen.penguin_space_6)
-        val center = FrameLayout(activity).apply { setPadding(inset, inset, inset, inset) }
+        val vertical = if (fillHeight) dimension(R.dimen.penguin_space_3) else inset
+        val center = FrameLayout(activity).apply { setPadding(inset, vertical, inset, vertical) }
         val content = object : LinearLayout(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val width = minOf(MeasureSpec.getSize(widthMeasureSpec), dimension(R.dimen.penguin_panel_max_width))
@@ -200,7 +305,7 @@ internal class RemoteScreen(
                 super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
             }
         }.apply { orientation = LinearLayout.VERTICAL }
-        center.addView(content, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
+        center.addView(content, FrameLayout.LayoutParams(MATCH, if (fillHeight) MATCH else WRAP, Gravity.CENTER))
         scroll.addView(center, FrameLayout.LayoutParams(MATCH, WRAP))
         overlay.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
         return content
@@ -247,7 +352,9 @@ internal class RemoteScreen(
         minimumWidth = 0
         minWidth = 0
         minHeight = dimension(R.dimen.penguin_control_min_height)
-        val horizontal = dimension(R.dimen.penguin_space_4)
+        val link = id == R.string.privacy_policy || id == R.string.delete_account
+        if (link) setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        val horizontal = dimension(if (link) R.dimen.penguin_space_3 else R.dimen.penguin_space_4)
         val vertical = dimension(R.dimen.penguin_space_2)
         setPadding(horizontal, vertical, horizontal, vertical)
         setOnClickListener { action() }
@@ -266,7 +373,7 @@ internal class RemoteScreen(
     private enum class ButtonVariant(val fill: Int, val foreground: Int, val feedback: Int, val outline: Int? = null) {
         PRIMARY(R.color.penguin_accent, R.color.penguin_accent_foreground, R.color.penguin_accent_feedback),
         SECONDARY(R.color.penguin_surface, R.color.penguin_foreground, R.color.penguin_control_feedback, R.color.penguin_line_emphasis),
-        DANGER(R.color.penguin_surface, R.color.penguin_danger_foreground, R.color.penguin_danger_feedback, R.color.penguin_line_emphasis),
+        DANGER_LINK(android.R.color.transparent, R.color.penguin_danger_foreground, R.color.penguin_danger_feedback),
         GHOST(android.R.color.transparent, R.color.penguin_muted, R.color.penguin_control_feedback)
     }
 
@@ -275,5 +382,30 @@ internal class RemoteScreen(
     private companion object {
         const val MATCH = -1
         const val WRAP = -2
+    }
+}
+
+// Shared across screen recreation. Keep at most the options and failure images for one theme.
+private object ConnectionArtwork {
+    private val cache = LruCache<String, Bitmap>(2)
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+
+    fun bind(view: ImageView, asset: String) {
+        cache.get(asset)?.let {
+            view.setImageBitmap(it)
+            return
+        }
+        val target = WeakReference(view)
+        val assets = view.context.applicationContext.assets
+        worker.execute {
+            // A previous request may have populated the cache while this one was queued.
+            val bitmap = cache.get(asset) ?: assets.open(asset).use {
+                BitmapFactory.decodeStream(it)
+            }?.also { cache.put(asset, it) } ?: return@execute
+            main.post {
+                target.get()?.takeIf { it.isAttachedToWindow }?.setImageBitmap(bitmap)
+            }
+        }
     }
 }
