@@ -7,6 +7,10 @@ on:
         description: Upload the verified IPA to App Store Connect (main only)
         type: boolean
         default: false
+      use_intel:
+        description: Use an Intel Mac for this build
+        type: boolean
+        default: false
       build_number:
         description: Positive integer required for upload. Use a number higher than the last uploaded build.
         type: string
@@ -18,7 +22,7 @@ permissions:
 jobs:
   build:
     environment: ios-signing
-    runs-on: macos-15
+    runs-on: ${{ inputs.use_intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
