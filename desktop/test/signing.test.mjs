@@ -127,6 +127,7 @@ describe("EVSign release gate", () => {
   });
   it("allows an explicit unsigned dry-run and rejects a missing CLI when credentials are supplied", async () => {
     vi.stubEnv("EVSIGN_REQUIRE", "false");
+    vi.stubEnv("REQUIRE_WINDOWS_SIGNING", "false");
     vi.stubEnv("EVSIGN_KEY", "");
     await expect(evsign({ path: "Penguin Remote.exe", hash: "sha256" })).resolves.toBeUndefined();
     vi.stubEnv("EVSIGN_KEY", "test-key");
