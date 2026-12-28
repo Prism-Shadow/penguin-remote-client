@@ -340,7 +340,19 @@ Only ticket transport failures and timeouts retry, up to four attempts with 5, 1
 and 30 second delays. Other `xcrun` commands pass directly to the system executable;
 signature failures, rejected notarization and exhausted retries still block release.
 
-Windows verifies the downloaded EVSign CLI's signature before giving it a key.
+### Windows signing tool and installer certificates
+
+Windows downloads the [latest Windows CLI](https://mc.evsign.cn/evsign-client-cli-windows-latest)
+from EVSign. Preparation and each signing hook require a `Valid` Authenticode
+signature and a signer certificate. The SHA-256 and signer subject are logged
+for diagnostics. Publisher rotation is allowed. Preparation receives only a
+key presence flag. Only the signed Windows packaging step receives `EVSIGN_KEY`.
+
+The CLI signer identifies the tool receiving the key. Check the installer signer
+separately in the Windows signature verification logs. For a publisher rotation,
+verify the final installer's SHA-512 against the update feed and its Authenticode
+signature, then test an upgrade from an installed older build.
+
 The native Go executable is signed once before packaging; electron-builder signs
 the desktop executable, elevation helper, NSIS uninstaller and installer. Each
 signing hook checks the resulting signature, including the temporary uninstaller.

@@ -121,11 +121,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
-      - name: Prepare Windows signing credentials
+      - name: Prepare Windows signing tool
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          EVSIGN_KEY: ${{ secrets.EVSIGN_KEY }}
+          EVSIGN_KEY_CONFIGURED: ${{ secrets.EVSIGN_KEY != '' }}
         run: ./scripts/prepare-windows-signing.ps1
       - name: Prepare macOS signing credentials
         if: runner.os == 'macOS'

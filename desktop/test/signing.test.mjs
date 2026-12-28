@@ -69,6 +69,33 @@ describe("native integrity across signing", () => {
 });
 
 describe("EVSign release gate", () => {
+  it.skipIf(process.platform !== "win32")("accepts publisher rotation only with valid Authenticode and a certificate", () => {
+    const script = fileURLToPath(new URL("../scripts/prepare-windows-signing.ps1", import.meta.url));
+    const result = spawnSync("pwsh.exe", ["-NoProfile", "-NonInteractive", "-Command", `
+      $ErrorActionPreference = "Stop"
+      function Get-AuthenticodeSignature { @{ Status = $status; SignerCertificate = $cert } }
+      function Check($status, $cert, $allowed) {
+          try { & $env:PREPARE_SCRIPT -VerifyClient $env:TEST_CLIENT }
+          catch {
+              if (-not $allowed -and $_.Exception.Message.Contains("Authenticode")) { return }
+              throw
+          }
+          if (-not $allowed) { throw "Accepted invalid client: $status" }
+      }
+      $signer = @{ Subject = "CN=Rotated Publisher" }
+      Check Valid $signer $true
+      Check NotSigned $null $false
+      Check NotTrusted $signer $false
+      Check HashMismatch $signer $false
+      Check Valid $null $false
+      exit 0
+    `], {
+      encoding: "utf8", timeout: 15_000,
+      env: { ...process.env, EVSIGN_KEY: "", PREPARE_SCRIPT: script, TEST_CLIENT: process.execPath },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("CN=Rotated Publisher");
+  });
   it("fails credential preparation before any signing-service request when required secrets are absent", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "remote-signing-credentials-test-"));
     try {
@@ -79,7 +106,7 @@ describe("EVSign release gate", () => {
         windows ? ["-NoProfile", "-NonInteractive", "-File", script] : [script], {
           encoding: "utf8", timeout: 15_000,
           env: { ...process.env, REQUIRE_WINDOWS_SIGNING: "true", REQUIRE_MACOS_SIGNING: "true",
-            EVSIGN_KEY: "", CSC_LINK: "", CSC_KEY_PASSWORD: "", APPLE_API_KEY_BASE64: "",
+            EVSIGN_KEY_CONFIGURED: "false", EVSIGN_KEY: "", CSC_LINK: "", CSC_KEY_PASSWORD: "", APPLE_API_KEY_BASE64: "",
             APPLE_API_KEY_ID: "", APPLE_API_ISSUER: "", GITHUB_ENV: path.join(dir, "github-env") },
         });
       expect(result.error).toBeUndefined();
@@ -109,34 +136,51 @@ describe("EVSign release gate", () => {
   it("verifies every signing hook with PowerShell 7, including the temporary uninstaller", async () => {
     for (const name of ["penguin-remote.exe", "Penguin Remote.exe", "elevate.exe",
       "penguin-remote-win-x64.exe", "temporary.__uninstaller.exe"]) {
-      const { sign, calls } = signingHookWithProcesses([0, 0]);
+      const { sign, calls } = signingHookWithProcesses([0, 0, 0]);
       await sign({ path: name, hash: "sha256" });
-      expect(calls).toHaveLength(2);
-      expect(calls[1].command).toBe("pwsh.exe");
-      expect(calls[1].args).toEqual(["-NoProfile", "-NonInteractive", "-File",
+      expect(calls).toHaveLength(3);
+      expect(calls[0].command).toBe("pwsh.exe");
+      expect(calls[0].args).toEqual(["-NoProfile", "-NonInteractive", "-File",
+        fileURLToPath(new URL("../scripts/prepare-windows-signing.ps1", import.meta.url)),
+        "-VerifyClient", process.execPath]);
+      expect(calls[1].command).toBe(process.execPath);
+      expect(calls[1].args).toContain("test-only-secret");
+      expect(calls[1].options.stdio).toBe("ignore");
+      expect(calls[2].command).toBe("pwsh.exe");
+      expect(calls[2].args).toEqual(["-NoProfile", "-NonInteractive", "-File",
         fileURLToPath(new URL("../scripts/verify-windows-signing.ps1", import.meta.url)),
         "-SignedFile", path.resolve(name)]);
-      expect(calls[1].options.windowsHide).toBe(true);
-      expect(calls[1].args).not.toContain("test-only-secret");
+      for (const call of calls) {
+        expect(call.options.windowsHide).toBe(true);
+        expect(call.options.env).not.toHaveProperty("EVSIGN_KEY");
+      }
     }
   });
-  it("stops before verification when the signing service fails", async () => {
+  it("never invokes the client or passes the key when client verification fails", async () => {
     const { sign, calls } = signingHookWithProcesses([1]);
     await expect(sign({ path: "penguin-remote.exe", hash: "sha256" }))
-      .rejects.toThrow("EVSign signing failed for penguin-remote.exe with exit code 1.");
+      .rejects.toThrow(/EVSign client verification failed/);
     expect(calls).toHaveLength(1);
+    expect(calls[0].args).not.toContain("test-only-secret");
+    expect(calls[0].options.env).not.toHaveProperty("EVSIGN_KEY");
   });
-  it("identifies verification failures separately and never ignores them", async () => {
+  it("stops before artifact verification when the signing service fails", async () => {
     const { sign, calls } = signingHookWithProcesses([0, 1]);
     await expect(sign({ path: "penguin-remote.exe", hash: "sha256" }))
-      .rejects.toThrow("Windows signature verification failed for penguin-remote.exe with exit code 1.");
+      .rejects.toThrow("EVSign signing failed for penguin-remote.exe with exit code 1.");
     expect(calls).toHaveLength(2);
   });
-  it.each([0, 1])("redacts process startup errors at stage %i", async stage => {
-    const outcomes = stage === 0 ? [new Error("test-only-secret")] : [0, new Error("test-only-secret")];
+  it("identifies verification failures separately and never ignores them", async () => {
+    const { sign, calls } = signingHookWithProcesses([0, 0, 1]);
+    await expect(sign({ path: "penguin-remote.exe", hash: "sha256" }))
+      .rejects.toThrow("Windows signature verification failed for penguin-remote.exe with exit code 1.");
+    expect(calls).toHaveLength(3);
+  });
+  it.each([0, 1, 2])("redacts process startup errors at stage %i", async stage => {
+    const outcomes = [...Array(stage).fill(0), new Error("test-only-secret")];
     const { sign, calls } = signingHookWithProcesses(outcomes);
     const error = await sign({ path: "penguin-remote.exe", hash: "sha256" }).catch(value => value);
-    expect(error.message).toContain(stage === 0 ? "EVSign signing could not start" : "Windows signature verification could not start");
+    expect(error.message).toContain(["EVSign client verification", "EVSign signing", "Windows signature verification"][stage] + " could not start");
     expect(error.message).not.toContain("test-only-secret");
     expect(calls).toHaveLength(stage + 1);
   });
