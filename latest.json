@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "tag": "android-v0.1.0",
+  "versionName": "0.1.0",
+  "versionCode": 1,
+  "sourceCommit": "df27384328df4254d2669bca61ebd57d64de0e30",
+  "apkFile": "penguin-remote-android-0.1.0-unsigned.apk",
+  "apkUrl": "https://github.com/Prism-Shadow/penguin-remote-client/releases/download/android-v0.1.0/penguin-remote-android-0.1.0-unsigned.apk",
+  "size": 3296585,
+  "sha256": "8d9858638390741171f74240d8aa3813ff72d8dfb623203f5b3de44681305cb2"
+}
