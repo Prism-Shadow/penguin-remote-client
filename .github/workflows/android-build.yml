@@ -4,14 +4,28 @@ on:
   workflow_dispatch:
     inputs:
       publish_android_release:
-        description: Publish the verified unsigned APK to GitHub Actions and OSS (main only)
+        description: Publish the unsigned APK to GitHub Releases and OSS (main only)
         type: boolean
         default: false
+      mirror_android_tag:
+        description: With publication enabled, repair GitHub latest.json and mirror this existing android-vX.Y.Z to OSS without rebuilding
+        type: string
+        default: ''
 
 permissions: {}
 
 jobs:
+  reject-invalid-mirror:
+    if: inputs.mirror_android_tag != '' && (!inputs.publish_android_release || github.ref != 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Explain the required mirror inputs
+        run: |
+          echo '::error::To mirror an existing Android tag, select main and enable publish_android_release.'
+          exit 1
+
   build:
+    if: inputs.mirror_android_tag == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -47,6 +61,10 @@ jobs:
               --install "platforms;android-35" "build-tools;35.0.0"
           fi
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
       - name: Build release APK and AAB
         run: ./gradlew :app:assembleRelease :app:bundleRelease
 
@@ -59,6 +77,11 @@ jobs:
             unzip -tq "$artifact"
             stat --printf='%n (%s bytes)\n' "$artifact"
           done
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { buildVersion } from "../../scripts/android-release.mjs";
+            console.log(buildVersion(JSON.parse(fs.readFileSync(process.argv[1]))));
+          ' "$(dirname "$apk")/output-metadata.json"
           sha256=$(sha256sum "$apk")
           printf 'apk_sha256=%s\n' "${sha256%% *}" >> "$GITHUB_OUTPUT"
 
@@ -68,26 +91,45 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: penguin-remote-android-unsigned-${{ github.run_attempt }}
-          path: mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          path: |
+            mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+            mobile/android/app/build/outputs/apk/release/output-metadata.json
           if-no-files-found: error
 
-  upload-oss:
+  publish:
     needs: build
-    if: inputs.publish_android_release && github.ref == 'refs/heads/main'
+    if: >-
+      !cancelled() && inputs.publish_android_release && github.ref == 'refs/heads/main' &&
+      (needs.build.result == 'success' || inputs.mirror_android_tag != '')
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    concurrency:
+      group: penguin-remote-client-android-github
+      cancel-in-progress: false
     permissions:
-      contents: read
-      id-token: write
+      contents: write
     environment: oss-production
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     env:
-      APK_SHA256: ${{ needs.build.outputs.apk_sha256 }}
+      MIRROR_TAG: ${{ inputs.mirror_android_tag }}
+      OSS_BUCKET: ${{ vars.OSS_BUCKET }}
+      OSS_REGION: ${{ vars.OSS_REGION }}
+      OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT }}
+      ALIYUN_OIDC_PROVIDER_ARN: ${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}
+      ALIYUN_ROLE_ARN: ${{ vars.ALIYUN_ROLE_ARN }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Validate Android configuration before creating a tag
+        run: node scripts/android-oss.mjs check
 
       - name: Download the verified APK from this run
+        if: inputs.mirror_android_tag == ''
         uses: actions/download-artifact@v5
         with:
           artifact-ids: ${{ needs.build.outputs.apk_artifact_id }}
@@ -95,10 +137,54 @@ jobs:
           merge-multiple: true
 
       - name: Check the downloaded APK against the build checksum
-        shell: bash
+        if: inputs.mirror_android_tag == ''
+        env:
+          APK_SHA256: ${{ needs.build.outputs.apk_sha256 }}
         run: |
           apk="$RUNNER_TEMP/android-apk/app-release-unsigned.apk"
           printf '%s  %s\n' "$APK_SHA256" "$apk" | sha256sum --check --strict
+
+      - name: Publish or reuse the Android Release and verify android-latest/latest.json
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -n "$MIRROR_TAG" ]]; then
+            node scripts/android-release.mjs sync "$MIRROR_TAG"
+          else
+            node scripts/android-release.mjs publish "$RUNNER_TEMP/android-apk"
+          fi
+
+  upload-oss:
+    needs: [build, publish]
+    if: >-
+      !cancelled() && inputs.publish_android_release && github.ref == 'refs/heads/main' &&
+      needs.publish.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: penguin-remote-client-android-oss
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    environment: oss-production
+    env:
+      OSS_BUCKET: ${{ vars.OSS_BUCKET }}
+      OSS_REGION: ${{ vars.OSS_REGION }}
+      OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT }}
+      ALIYUN_OIDC_PROVIDER_ARN: ${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}
+      ALIYUN_ROLE_ARN: ${{ vars.ALIYUN_ROLE_ARN }}
+      RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Validate Android tag and bucket configuration
+        run: node scripts/android-oss.mjs check "$RELEASE_TAG"
 
       - name: Install checksum-pinned ossutil
         run: |
@@ -115,34 +201,10 @@ jobs:
           role-session-expiration: 3600
           audience: github-actions
 
-      - name: Upload the unsigned APK and verify the public download
-        shell: bash
+      - name: Verify the OSS archive, public GitHub APK and Android latest JSON
         env:
-          OSS_BUCKET: ${{ vars.OSS_BUCKET }}
-          OSS_REGION: ${{ vars.OSS_REGION }}
-          OSS_ENDPOINT: ${{ vars.OSS_ENDPOINT }}
-          OSS_PUBLIC_BASE_URL: ${{ vars.OSS_PUBLIC_BASE_URL }}
+          GH_TOKEN: ${{ github.token }}
           OSS_ACCESS_KEY_ID: ${{ steps.aliyun.outputs['aliyun-access-key-id'] }}
           OSS_ACCESS_KEY_SECRET: ${{ steps.aliyun.outputs['aliyun-access-key-secret'] }}
           OSS_SESSION_TOKEN: ${{ steps.aliyun.outputs['aliyun-security-token'] }}
-        run: |
-          apk="$RUNNER_TEMP/android-apk/app-release-unsigned.apk"
-          filename=penguin-remote-android-unsigned.apk
-          key="releases/android/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/$filename"
-          public_base="${OSS_PUBLIC_BASE_URL%/}"
-          [[ "$public_base" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]
-          url="$public_base/$key"
-
-          ossutil api put-object --bucket "${OSS_BUCKET:?}" --key "$key" \
-            --endpoint "${OSS_ENDPOINT:?}" --region "${OSS_REGION:?}" \
-            --body "file://$apk" --forbid-overwrite \
-            --content-type application/vnd.android.package-archive \
-            --content-disposition "attachment; filename=$filename" \
-            --cache-control public,max-age=31536000,immutable
-
-          downloaded="$RUNNER_TEMP/android-apk/downloaded.apk"
-          curl --proto '=https' --fail --silent --show-error --retry 3 --max-time 60 \
-            --output "$downloaded" "$url"
-          cmp "$apk" "$downloaded"
-          printf '### Android APK\n\n[Download unsigned APK](%s)\n\nSHA-256: `%s`\n' \
-            "$url" "$APK_SHA256" >> "$GITHUB_STEP_SUMMARY"
+        run: node scripts/android-oss.mjs mirror "$RELEASE_TAG"

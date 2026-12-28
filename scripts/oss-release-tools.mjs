@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { sha256 } from "./verify-release-mirror.mjs";
+import { hash } from "node:crypto";
 
-export function command(binary, args) {
-  const result = spawnSync(binary, args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+export function command(binary, args, input) {
+  const result = spawnSync(binary, args, { input, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${binary} failed: ${result.stderr || result.stdout}`);
   return result.stdout;
@@ -38,13 +38,14 @@ export function ossClient(config, scratch, run = command, binary = process.env.O
         fs.rmSync(destination, { force: true });
       }
     },
-    put(key, bytes, { immutable = false, cache = "no-cache", contentType } = {}) {
+    put(key, bytes, { immutable = false, cache = "no-cache", contentType, disposition } = {}) {
       const source = path.join(scratch, `put-${sequence++}`);
       fs.writeFileSync(source, bytes);
       try {
         run(binary, ["api", "put-object", "--bucket", config.bucket, "--key", key,
           "--body", `file://${source}`, ...(immutable ? ["--forbid-overwrite"] : []),
           ...(contentType ? ["--content-type", contentType] : []),
+          ...(disposition ? ["--content-disposition", disposition] : []),
           "--cache-control", cache, ...options]);
       } finally {
         fs.rmSync(source, { force: true });
@@ -54,7 +55,9 @@ export function ossClient(config, scratch, run = command, binary = process.env.O
 }
 
 export function sameBytes(actual, expected, key) {
-  if (actual === null || sha256(actual) !== sha256(expected)) throw new Error("OSS content mismatch: " + key);
+  if (actual === null || actual.length !== expected.length || hash("sha256", actual) !== hash("sha256", expected)) {
+    throw new Error("OSS content mismatch: " + key);
+  }
 }
 
 export function githubClient(repository = process.env.GITHUB_REPOSITORY, run = command) {
