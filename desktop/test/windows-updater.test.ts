@@ -157,6 +157,20 @@ describe.skipIf(process.platform !== "win32")("Windows NSIS updater wiring", () 
     },
   );
 
+  it("rejects a prior launch's damaged cache even when Authenticode would accept it", async () => {
+    trust(true);
+    const first = await fixture();
+    const [installer] = await first.updater.downloadUpdate();
+    if (!installer) throw new Error("Missing cached installer fixture");
+    await writeFile(installer, "modified installer");
+    const next = await fixture(first.root);
+    next.download.mockRejectedValue(new Error("offline"));
+    await expect(next.updater.downloadUpdate()).rejects.toThrow("offline");
+    expect(next.download).toHaveBeenCalledOnce();
+    expect(next.downloaded).not.toHaveBeenCalled();
+    expect(next.updater.install()).toBe(false);
+  });
+
   it.each(["current process", "prior launch"])(
     "refuses a cached installer from the %s when its signature is no longer trusted",
     async (source) => {
