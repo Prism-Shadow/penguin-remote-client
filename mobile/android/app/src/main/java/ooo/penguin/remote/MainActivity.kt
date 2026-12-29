@@ -53,6 +53,14 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var webView: WebView
     private lateinit var screen: RemoteScreen
+    private val updates by lazy {
+        AppUpdateManager(this, canPrompt = {
+            !completionNotifications.requestingPermission && !requestingMicrophonePermission &&
+                notificationReloadDialog == null && pendingNotificationPage == null &&
+                fileSelection == null && popup == null && loginRetry == null &&
+                (destination == Destination.Idle || (harnessOpened && !isLogin()))
+        }, onChecking = { screen.updateChecking(it) }, onOffer = { screen.dismissAbout() })
+    }
     private val connectionMenuScript by lazy {
         assets.open("connection-menu.js").bufferedReader().use { it.readText() }
     }
@@ -119,6 +127,7 @@ class MainActivity : Activity() {
             ?: savedInstanceState?.getString(STATE_HARNESS_PAGE)?.let(Uri::parse)
         selectFilesAgain = savedInstanceState?.getBoolean(STATE_SELECT_FILES_AGAIN) == true
         nextFileRequest = savedInstanceState?.getInt(STATE_NEXT_FILE_REQUEST, 1) ?: 1
+        updates.restore(savedInstanceState)
         createBrowser()
         if (!supportsHarnessWebView()) {
             showUnavailable(R.string.connection_failed, R.string.webview_update)
@@ -129,22 +138,16 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        screen.dismissAbout()
         takeRemotePush(intent)?.let { target ->
             val current = loadedHarness()
             if (current != null && currentDeviceId == target.first && RemotePush.confirmTap(applicationContext, currentAccountId)) {
                 openCompletedConversation(current.target.buildUpon().path("/chat/" + target.second).build())
             } else if (current != null) {
-                notificationReloadDialog?.dismiss()
-                notificationReloadDialog = AlertDialog.Builder(this)
-                    .setTitle(R.string.notification_reload_title)
-                    .setMessage(R.string.notification_reload_detail)
-                    .setPositiveButton(R.string.notification_reload_open) { _, _ ->
-                        remotePushTarget = target
-                        pendingPushTap = true
-                        connect()
-                    }
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .show()
+                confirmNotificationReload {
+                    remotePushTarget = target
+                    pendingPushTap = true
+                }
             } else {
                 remotePushTarget = target
                 pendingPushTap = true
@@ -177,16 +180,28 @@ class MainActivity : Activity() {
             val path = if (sameOrigin) JSONObject.quote(page.path ?: "") else "null"
             val script = "window.PenguinRemoteOpenConversation?.($path) === true ? 'opened' : " +
                 "window.PenguinRemoteCanReload?.() === true ? 'reload' : 'confirm'"
-            webView.evaluateJavascript(script) { result ->
-                if (pendingNotificationPage != page || loadedHarness() != current) return@evaluateJavascript
+            val source = webView
+            source.evaluateJavascript(script) { result ->
+                if (source !== webView || pendingNotificationPage != page || loadedHarness() != current) return@evaluateJavascript
                 when (result) {
-                    "\"opened\"" -> pendingNotificationPage = null
+                    "\"opened\"" -> {
+                        pendingNotificationPage = null
+                        updates.present()
+                    }
                     "\"reload\"" -> {
                         pendingNotificationPage = null
                         resumePage = page
                         connect()
                     }
-                    else -> confirmNotificationReload(page)
+                    else -> confirmNotificationReload {
+                        resumePage = page
+                        val device = currentDeviceId
+                        val session = page.lastPathSegment
+                        if (sameOrigin && device != null && session != null) {
+                            remotePushTarget = device to session
+                            pendingPushTap = false
+                        }
+                    }
                 }
             }
         } else {
@@ -197,31 +212,27 @@ class MainActivity : Activity() {
 
     private fun takeRemotePush(intent: Intent) = RemotePush.takeTarget(applicationContext, intent)
 
-    private fun confirmNotificationReload(page: Uri) {
+    private fun confirmNotificationReload(prepare: () -> Unit) {
+        pendingNotificationPage = null
         notificationReloadDialog?.dismiss()
+        updates.dismissForNotification()
         notificationReloadDialog = AlertDialog.Builder(this)
             .setTitle(R.string.notification_reload_title)
             .setMessage(R.string.notification_reload_detail)
-            .setPositiveButton(R.string.notification_reload_open) { _, _ ->
+            .setPositiveButton(R.string.notification_reload_open) { dialog, _ ->
+                if (notificationReloadDialog !== dialog) return@setPositiveButton
                 notificationReloadDialog = null
-                if (pendingNotificationPage == page) {
-                    pendingNotificationPage = null
-                    resumePage = page
-                    val current = loadedHarness()
-                    if (current != null && RemoteWebFlow.sameOrigin(page, current.target)) {
-                        currentDeviceId?.let { device -> page.lastPathSegment?.let { session -> remotePushTarget = device to session; pendingPushTap = false } }
-                    }
-                    connect()
+                prepare()
+                connect()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setOnDismissListener {
+                if (notificationReloadDialog === it) {
+                    notificationReloadDialog = null
+                    updates.present()
                 }
             }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> cancelNotificationReload(page) }
-            .setOnCancelListener { cancelNotificationReload(page) }
             .show()
-    }
-
-    private fun cancelNotificationReload(page: Uri) {
-        notificationReloadDialog = null
-        if (pendingNotificationPage == page) pendingNotificationPage = null
     }
 
     private fun dismissHarnessKeyboard() {
@@ -233,6 +244,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        updates.pause()
         RemotePush.activityResumed(false, false)
         dismissHarnessKeyboard()
         super.onPause()
@@ -243,12 +255,16 @@ class MainActivity : Activity() {
         RemotePush.activityResumed(true, hasWindowFocus())
         RemotePush.synchronize(applicationContext)
         dismissHarnessKeyboard()
+        updates.resume()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         RemotePush.windowFocusChanged(hasFocus)
-        if (hasFocus) completionNotifications.requestOnFirstLaunch()
+        if (hasFocus) {
+            completionNotifications.requestOnFirstLaunch()
+            updates.present()
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
@@ -257,10 +273,12 @@ class MainActivity : Activity() {
             CompletionNotifications.REQUEST_PERMISSION -> completionNotifications.onPermissionResult(grantResults)
             REQUEST_MICROPHONE -> finishMicrophonePermission(grantResults)
         }
+        updates.present()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        updates.save(outState)
         outState.putString(STATE_HARNESS_PAGE, (resumePage ?: lastHarnessPage)?.toString())
         outState.putBoolean(STATE_SELECT_FILES_AGAIN, selectFilesAgain || fileSelection != null)
         outState.putInt(STATE_NEXT_FILE_REQUEST, nextFileRequest)
@@ -268,7 +286,7 @@ class MainActivity : Activity() {
 
     private fun createBrowser() {
         webView = WebView(android.view.ContextThemeWrapper(this, R.style.Theme_PenguinRemote_WebView))
-        screen = RemoteScreen(this, webView, ::openSystemBrowser)
+        screen = RemoteScreen(this, webView, ::openSystemBrowser, updates)
         configureWebView()
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         WebViewCompat.addWebMessageListener(
@@ -403,7 +421,10 @@ class MainActivity : Activity() {
                     notificationReloadDialog?.dismiss()
                     notificationReloadDialog = null
                 }
-                pendingNotificationPage = null
+                if (pendingNotificationPage != null) {
+                    pendingNotificationPage = null
+                    handler.post { updates.present() }
+                }
                 clearMicrophonePreparation()
                 cancelMicrophoneRequest()
                 finishFileChooser(null)
@@ -630,9 +651,10 @@ class MainActivity : Activity() {
     }
 
     private fun finishFileChooser(files: Array<Uri>?) {
-        val callback = fileSelection?.callback
+        val callback = fileSelection?.callback ?: return
         fileSelection = null
-        callback?.onReceiveValue(files)
+        callback.onReceiveValue(files)
+        handler.post { updates.present() }
     }
 
     private fun activeHarness(): Destination.Harness? =
@@ -666,7 +688,10 @@ class MainActivity : Activity() {
         handler.removeCallbacks(popupTimeout)
         val child = popup ?: return
         popup = null
-        handler.post { child.destroy() }
+        handler.post {
+            child.destroy()
+            updates.present()
+        }
     }
 
     private fun recoverBrowser(deadView: WebView) {
@@ -681,9 +706,11 @@ class MainActivity : Activity() {
         val oldPopup = popup
         // A shared renderer can trigger a separate callback for the popup in the same batch.
         if (oldPopup != null) handler.post { if (popup === oldPopup) closePopup() }
+        screen.dismissAbout()
         destroyBrowser(deadView)
         createBrowser()
         screen.unavailable(R.string.webview_closed, R.string.webview_closed_detail, sessionConfirmed, ::connect, ::signOut)
+        updates.present()
     }
 
     private fun openSystemBrowser(url: Uri) {
@@ -704,6 +731,7 @@ class MainActivity : Activity() {
     private fun showSignIn(message: Int? = null) {
         sessionConfirmed = false
         unload()
+        updates.present()
         screen.signIn(message) {
             didRetryLogin = false
             open(RemoteWebFlow.loginUrl, Destination.SignIn)
@@ -879,9 +907,6 @@ class MainActivity : Activity() {
     }
 
     private fun stop() {
-        notificationReloadDialog?.dismiss()
-        notificationReloadDialog = null
-        pendingNotificationPage = null
         closePopup()
         finishFileChooser(null)
         downloads.cancelTransfer()
@@ -904,6 +929,9 @@ class MainActivity : Activity() {
     }
 
     private fun resetNavigation() {
+        notificationReloadDialog?.dismiss()
+        notificationReloadDialog = null
+        pendingNotificationPage = null
         harnessRetry?.let(handler::removeCallbacks)
         harnessRetry = null
         loginRetry?.let(handler::removeCallbacks)
@@ -1007,6 +1035,7 @@ class MainActivity : Activity() {
                 webView.evaluateJavascript(connectionMenuScript, null)
                 if (!showingConnectionOptions) {
                     screen.showHarness()
+                    updates.present()
                     webView.evaluateJavascript("window.PenguinRemoteRefreshNotifications?.()", null)
                 }
                 if (selectFilesAgain) {
@@ -1116,6 +1145,7 @@ class MainActivity : Activity() {
     private fun showUnavailable(title: Int, detail: Int?) {
         unload()
         screen.unavailable(title, detail, sessionConfirmed, ::connect, ::signOut)
+        updates.present()
     }
 
     private fun rememberSession(present: Boolean) {
@@ -1229,6 +1259,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        screen.dismissAbout()
+        updates.close()
         downloads.reset()
         stop()
         destroyBrowser(webView)

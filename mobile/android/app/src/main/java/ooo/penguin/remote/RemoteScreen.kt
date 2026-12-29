@@ -1,6 +1,7 @@
 package ooo.penguin.remote
 
 import android.app.Activity
+import android.app.Dialog
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -20,12 +21,14 @@ import android.text.style.ImageSpan
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -41,6 +44,7 @@ internal class RemoteScreen(
     private val activity: Activity,
     private val webView: WebView,
     private val openBrowser: (Uri) -> Unit,
+    private val updates: AppUpdateManager,
 ) {
     private val root = column()
     private val bar = FrameLayout(activity).apply {
@@ -124,6 +128,7 @@ internal class RemoteScreen(
         if (cancel != null) showProgressHeader(headerTitle, cancel) else bar.visibility = View.GONE
         webView.visibility = View.INVISIBLE
         overlay.visibility = View.VISIBLE
+        dismissAbout()
         overlay.removeAllViews()
         val content = column().apply { gravity = Gravity.CENTER }
         val indicator = ProgressBar(activity).apply {
@@ -173,7 +178,23 @@ internal class RemoteScreen(
                 marginStart = dimension(R.dimen.penguin_space_2)
             })
         }
-        content.addView(brand, LinearLayout.LayoutParams(MATCH, WRAP))
+        val header = FrameLayout(activity)
+        // Symmetric margins leave the brand centered even when the name wraps.
+        header.addView(brand, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER).apply {
+            marginStart = dp(48)
+            marginEnd = marginStart
+        })
+        val info = ImageButton(activity).apply {
+            setImageResource(R.drawable.ic_about)
+            contentDescription = activity.getString(R.string.about_app)
+            background = RippleDrawable(ColorStateList.valueOf(activity.getColor(R.color.penguin_control_feedback)), null, null)
+            setPadding(0, 0, 0, 0)
+            setOnClickListener { showAbout() }
+        }
+        header.addView(info, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER_VERTICAL or Gravity.END).apply {
+            marginEnd = -dp(5)
+        })
+        content.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
         content.addView(Space(activity), LinearLayout.LayoutParams(MATCH, dimension(R.dimen.penguin_space_3), 1f))
 
         val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
@@ -217,6 +238,98 @@ internal class RemoteScreen(
                 setSpan(ImageSpan(glyph, alignment), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
+
+    private var aboutSheet: Dialog? = null
+    private var checkButton: Button? = null
+
+    fun dismissAbout() {
+        aboutSheet?.dismiss()
+        aboutSheet = null
+        checkButton = null
+    }
+
+    private fun showAbout() {
+        if (aboutSheet != null || activity.isFinishing || activity.isDestroyed) return
+        val sheet = Dialog(activity, R.style.Theme_PenguinRemote)
+        aboutSheet = sheet
+        val panel = column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(27), 0, dp(27), dp(33))
+            accessibilityPaneTitle = activity.getString(R.string.about_app)
+            background = GradientDrawable().apply {
+                setColor(activity.getColor(R.color.penguin_surface))
+                val radius = dp(25).toFloat()
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+            }
+        }
+        val grip = FrameLayout(activity).apply {
+            val bar = View(activity).apply {
+                background = shape(R.color.penguin_line_emphasis, R.dimen.penguin_control_radius)
+            }
+            addView(bar, FrameLayout.LayoutParams(dp(34), dp(4), Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(12)
+            })
+            contentDescription = activity.getString(R.string.about_close)
+            setOnClickListener { sheet.dismiss() }
+            var startY = 0f
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> startY = event.rawY
+                    MotionEvent.ACTION_MOVE -> panel.translationY = (event.rawY - startY).coerceAtLeast(0f)
+                    MotionEvent.ACTION_UP -> {
+                        val delta = event.rawY - startY
+                        if (delta > dp(40) || kotlin.math.abs(delta) < dp(5)) view.performClick()
+                        else panel.animate().translationY(0f).setDuration(150).start()
+                    }
+                    MotionEvent.ACTION_CANCEL -> panel.translationY = 0f
+                }
+                true
+            }
+        }
+        panel.addView(grip, LinearLayout.LayoutParams(MATCH, dp(40)))
+        addMark(panel, 58)
+        panel.addView(label(R.string.app_name, color = R.color.penguin_foreground).apply {
+            gravity = Gravity.CENTER
+            textSize = 20f
+            typeface = mediumTypeface
+        }, marginTop(R.dimen.penguin_space_3))
+        panel.addView(label(R.string.update_version).apply {
+            gravity = Gravity.CENTER
+            text = activity.getString(R.string.update_version, updates.version)
+            textSize = 14f
+        }, marginTop(R.dimen.penguin_space_1))
+        val check = button(R.string.update_check, ButtonVariant.PRIMARY) { updates.check(true) }
+        checkButton = check
+        updateChecking(updates.checking)
+        panel.addView(check, marginTop(R.dimen.penguin_space_6))
+        sheet.setContentView(ScrollView(activity).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(panel, FrameLayout.LayoutParams(MATCH, WRAP))
+        })
+        sheet.setCanceledOnTouchOutside(true)
+        sheet.setOnDismissListener {
+            if (aboutSheet === sheet) {
+                aboutSheet = null
+                checkButton = null
+            }
+        }
+        sheet.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setGravity(Gravity.BOTTOM)
+            setLayout(MATCH, WRAP)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.36f)
+            setWindowAnimations(android.R.style.Animation_InputMethod)
+        }
+        sheet.show()
+    }
+
+    fun updateChecking(active: Boolean) {
+        checkButton?.apply {
+            isEnabled = !active
+            setText(if (active) R.string.update_checking else R.string.update_check)
+        }
+    }
 
     private fun addAccountActions(content: LinearLayout, sessionConfirmed: Boolean, signOut: () -> Unit) {
         content.addView(button(R.string.sign_out, ButtonVariant.GHOST, signOut), marginTop(R.dimen.penguin_space_2))
@@ -300,6 +413,7 @@ internal class RemoteScreen(
 
     private fun showPage() {
         overlay.visibility = View.GONE
+        dismissAbout()
         overlay.removeAllViews()
         webView.visibility = View.VISIBLE
     }
@@ -308,6 +422,7 @@ internal class RemoteScreen(
         bar.visibility = View.GONE
         webView.visibility = View.INVISIBLE
         overlay.visibility = View.VISIBLE
+        dismissAbout()
         overlay.removeAllViews()
         val scroll = ScrollView(activity).apply {
             isFillViewport = true

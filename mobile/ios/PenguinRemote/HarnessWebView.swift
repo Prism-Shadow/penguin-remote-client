@@ -63,6 +63,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     @Published var browserUnavailable = false
     @Published var downloadFailed = false
     @Published var downloadBusy = false
+    @Published private(set) var downloadActive = false
     @Published private(set) var selectionTint = RemoteBrowser.lightSelectionTint
     private static let lightSelectionTint = UIColor(red: 36 / 255, green: 98 / 255, blue: 171 / 255, alpha: 1)
     private static let darkSelectionTint = UIColor(red: 139 / 255, green: 188 / 255, blue: 1, alpha: 1)
@@ -115,6 +116,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         self?.downloadFailed = true
     }, showBusy: { [weak self] in
         self?.downloadBusy = true
+    }, activityChanged: { [weak self] active in
+        self?.downloadActive = active
     })
 
     private var destination: Destination = .idle

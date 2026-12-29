@@ -2,16 +2,21 @@ import SwiftUI
 import UIKit
 
 @main
+@MainActor
 struct PenguinRemoteApp: App {
     @UIApplicationDelegateAdaptor(CompletionNotifications.self) private var notifications
+    @StateObject private var updates = AppUpdateManager()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            RemoteHome(notifications: notifications)
+            RemoteHome(notifications: notifications, updates: updates)
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     guard phase == .active else { return }
-                    Task { await notifications.requestAuthorizationIfNeeded() }
+                    Task {
+                        await notifications.requestAuthorizationIfNeeded()
+                        updates.check()
+                    }
                 }
         }
     }
@@ -21,7 +26,12 @@ struct PenguinRemoteApp: App {
 private struct RemoteHome: View {
     @StateObject private var browser: RemoteBrowser
 
-    init(notifications: CompletionNotifications) {
+    @ObservedObject private var updates: AppUpdateManager
+    @State private var showingAbout = false
+    @State private var dismissingAbout = false
+
+    init(notifications: CompletionNotifications, updates: AppUpdateManager) {
+        self.updates = updates
         _browser = StateObject(wrappedValue: RemoteBrowser(notifications: notifications))
     }
 
@@ -91,6 +101,15 @@ private struct RemoteHome: View {
         .onChange(of: scenePhase) { _, _ in
             browser.dismissHarnessKeyboard()
         }
+        .sheet(isPresented: $showingAbout, onDismiss: { dismissingAbout = false }) {
+            aboutPanel
+        }
+        .onChange(of: updates.notice) { _, notice in
+            if notice != nil { closeAbout() }
+        }
+        .onChange(of: canShowAbout) { _, allowed in
+            if !allowed { closeAbout() }
+        }
         .alert("unsupported_login_title", isPresented: $browser.loginNotice) {
             Button("back") {}
         } message: {
@@ -108,6 +127,41 @@ private struct RemoteHome: View {
         .alert("download_failed", isPresented: $browser.downloadFailed) {
             Button("ok") {}
         }
+        .alert(updateTitle, isPresented: updatePresented, presenting: updates.notice) { notice in
+            if case .available = notice {
+                Button("update_later", role: .cancel) {}
+                Button("update_now", action: updates.openStore)
+            } else {
+                Button("ok") {}
+            }
+        } message: { notice in
+            switch notice {
+            case .available(let remote):
+                Text(verbatim: String(format: NSLocalizedString("update_detail", comment: ""), updates.version, remote))
+            case .message(let text):
+                Text(verbatim: text)
+            }
+        }
+    }
+
+    private var updateTitle: LocalizedStringKey {
+        if case .available = updates.notice { return "update_found" }
+        return "update_check"
+    }
+
+    private var updatePresented: Binding<Bool> {
+        Binding(get: {
+            guard scenePhase == .active, updates.notice != nil, !showingAbout, !dismissingAbout,
+                  !browser.loginNotice,
+                  !browser.notificationReloadNotice, !browser.browserUnavailable,
+                  !browser.downloadActive, !browser.downloadFailed, !browser.downloadBusy else { return false }
+            switch browser.screen {
+            case .loading, .loginProgress, .webLogin, .connectingHarness: return false
+            case .signIn, .connectionOptions, .unavailable, .harness: return true
+            }
+        }, set: { presented in
+            if !presented { updates.dismiss() }
+        })
     }
 
     private var ignoredContainerEdges: Edge.Set {
@@ -263,15 +317,28 @@ private struct RemoteHome: View {
         let theme = colorScheme == .dark ? "dark" : "light"
         return GeometryReader { geometry in
             nativePage(minHeight: geometry.size.height) {
-                HStack(spacing: 9) {
-                    Self.remoteMark
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 32, height: 32)
-                        .accessibilityHidden(true)
-                    Text("app_name").font(.system(size: bodySize, weight: .semibold))
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: 48, height: 48)
+                    HStack(spacing: 9) {
+                        Self.remoteMark
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 32, height: 32)
+                            .accessibilityHidden(true)
+                        Text("app_name").font(.system(size: bodySize, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(colors.foreground)
+                    Button(action: { showingAbout = true }) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 20))
+                            .foregroundStyle(colors.muted)
+                            .frame(width: 48, height: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("about_app"))
                 }
-                .foregroundStyle(colors.foreground)
                 Spacer(minLength: 13.5)
                 Self.bundledImage("connection-\(state)-\(theme)")
                     .renderingMode(.original)
@@ -315,6 +382,55 @@ private struct RemoteHome: View {
                 connectionFooter
             }
         }
+    }
+
+    private var canShowAbout: Bool {
+        guard !browser.notificationReloadNotice else { return false }
+        switch browser.screen {
+        case .connectionOptions, .unavailable: return true
+        default: return false
+        }
+    }
+
+    private func closeAbout() {
+        guard showingAbout else { return }
+        // Let the sheet finish dismissing before presenting the update alert.
+        dismissingAbout = true
+        showingAbout = false
+    }
+
+    private var aboutPanel: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                Self.remoteMark
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 58, height: 58)
+                    .accessibilityHidden(true)
+                Text("app_name")
+                    .font(.system(size: bodySize * 4 / 3, weight: .semibold))
+                    .foregroundStyle(colors.foreground)
+                    .padding(.top, 13.5)
+                Text(verbatim: String(format: NSLocalizedString("update_version", comment: ""), updates.version))
+                    .font(.system(size: bodySize * 14 / 15))
+                    .foregroundStyle(colors.muted)
+                    .padding(.top, 4.5)
+                Button(action: { updates.check(manual: true) }) {
+                    Text(updates.checking ? LocalizedStringKey("update_checking") : LocalizedStringKey("update_check"))
+                }
+                .buttonStyle(FrostButtonStyle(variant: .primary, colors: colors, fontSize: bodySize))
+                .disabled(updates.checking)
+                .padding(.top, 27)
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 27)
+            .padding(.top, 40)
+            .padding(.bottom, 18)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .presentationDetents([.height(260), .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(colors.surface)
     }
 
     private var connectionFooter: some View {
