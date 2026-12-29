@@ -112,7 +112,7 @@ private struct RemoteHome: View {
 
     private var showsLoginHeader: Bool {
         switch browser.screen {
-        case .openingLogin, .webLogin: true
+        case .loginProgress, .webLogin: true
         default: false
         }
     }
@@ -140,8 +140,8 @@ private struct RemoteHome: View {
         switch browser.screen {
         case .loading:
             progress("connecting")
-        case .openingLogin:
-            progress("opening_login")
+        case .loginProgress(let message):
+            progress(message)
         case .signIn(let message):
             signInPage(message: message)
         case .connectionOptions:
@@ -158,7 +158,8 @@ private struct RemoteHome: View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 360
             let titleSize = compact ? sectionTitleSize : appTitleSize
-            nativePage(alignment: .center) {
+            nativePage(minHeight: geometry.size.height) {
+                Spacer(minLength: 13.5)
                 Self.remoteMark
                     .resizable()
                     .scaledToFit()
@@ -180,9 +181,9 @@ private struct RemoteHome: View {
                 Button("sign_in", action: browser.signIn)
                     .buttonStyle(FrostButtonStyle(variant: .primary, colors: colors, fontSize: bodySize))
                     .padding(.top, 22.5)
-                privacyLink.padding(.top, 9)
+                Spacer(minLength: 27)
+                privacyLink
             }
-            .multilineTextAlignment(.center)
         }
     }
 
@@ -196,15 +197,16 @@ private struct RemoteHome: View {
         .padding(.horizontal, 27)
     }
 
-    private func nativePage<Content: View>(alignment: HorizontalAlignment = .leading,
-                                           @ViewBuilder content: () -> Content) -> some View {
+    private func nativePage<Content: View>(minHeight: CGFloat, @ViewBuilder content: () -> Content) -> some View {
         ScrollView {
-            VStack(alignment: alignment, spacing: 0, content: content)
+            VStack(spacing: 0, content: content)
                 .frame(maxWidth: 420)
-                .padding(27)
-                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 27)
+                .padding(.top, 13.5)
+                .frame(maxWidth: .infinity, minHeight: minHeight)
+                .multilineTextAlignment(.center)
         }
-        .defaultScrollAnchor(.center)
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private func heading(_ title: LocalizedStringKey, size: Double? = nil, tracking: Double? = nil) -> some View {
@@ -254,56 +256,56 @@ private struct RemoteHome: View {
         let state = showReconnect ? "options" : "failure"
         let theme = colorScheme == .dark ? "dark" : "light"
         return GeometryReader { geometry in
-            ScrollView {
-                VStack(spacing: 0) {
-                    HStack(spacing: 9) {
-                        Self.remoteMark
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 32, height: 32)
-                            .accessibilityHidden(true)
-                        Text("app_name").font(.system(size: bodySize, weight: .semibold))
-                    }
-                    .foregroundStyle(colors.foreground)
-                    Spacer(minLength: 13.5)
-                    Self.bundledImage("connection-\(state)-\(theme)")
-                        .renderingMode(.original)
+            nativePage(minHeight: geometry.size.height) {
+                HStack(spacing: 9) {
+                    Self.remoteMark
                         .resizable()
-                        .aspectRatio(828.0 / 582.0, contentMode: .fit)
-                        .frame(maxWidth: 275)
+                        .scaledToFit()
+                        .frame(width: 32, height: 32)
                         .accessibilityHidden(true)
-                        .padding(.bottom, 13.5)
-                    heading(title)
-                    if let detail {
-                        description(detail)
-                            .frame(maxWidth: 294)
-                            .padding(.top, 9)
-                    }
-                    VStack(spacing: 9) {
-                        Button(action: primaryAction) {
-                            HStack(spacing: 9) {
-                                Text(primaryTitle)
-                                Image(systemName: showReconnect ? "arrow.right" : "arrow.counterclockwise")
+                    Text("app_name").font(.system(size: bodySize, weight: .semibold))
+                }
+                .foregroundStyle(colors.foreground)
+                Spacer(minLength: 13.5)
+                Self.bundledImage("connection-\(state)-\(theme)")
+                    .renderingMode(.original)
+                    .resizable()
+                    .aspectRatio(828.0 / 582.0, contentMode: .fit)
+                    .frame(maxWidth: 275)
+                    .accessibilityHidden(true)
+                    .padding(.bottom, 13.5)
+                heading(title)
+                if let detail {
+                    description(detail)
+                        .frame(maxWidth: 294)
+                        .padding(.top, 9)
+                }
+                VStack(spacing: 9) {
+                    Button(action: primaryAction) {
+                        HStack(spacing: showReconnect ? 9 : 4.5) {
+                            if !showReconnect {
+                                RetryIcon()
+                                    .frame(width: bodySize * 13 / 15, height: bodySize * 13 / 15)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(primaryTitle)
+                            if showReconnect {
+                                Image(systemName: "arrow.right")
                                     .accessibilityHidden(true)
                             }
                         }
-                        .buttonStyle(FrostButtonStyle(variant: .primary, colors: colors, fontSize: bodySize))
-                        if showReconnect {
-                            Button("reconnect", action: browser.connect)
-                                .buttonStyle(FrostButtonStyle(variant: .secondary, colors: colors, fontSize: bodySize))
-                        }
-                        Button("sign_out", role: .destructive, action: browser.signOut)
-                            .buttonStyle(FrostButtonStyle(variant: .ghost, colors: colors, fontSize: bodySize))
                     }
-                    .padding(.top, 27)
-                    Spacer(minLength: 27)
-                    connectionFooter
+                    .buttonStyle(FrostButtonStyle(variant: .primary, colors: colors, fontSize: bodySize))
+                    if showReconnect {
+                        Button("reconnect", action: browser.connect)
+                            .buttonStyle(FrostButtonStyle(variant: .secondary, colors: colors, fontSize: bodySize))
+                    }
+                    Button("sign_out", role: .destructive, action: browser.signOut)
+                        .buttonStyle(FrostButtonStyle(variant: .ghost, colors: colors, fontSize: bodySize))
                 }
-                .frame(maxWidth: 420)
-                .padding(.horizontal, 27)
-                .padding(.vertical, 13.5)
-                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
-                .multilineTextAlignment(.center)
+                .padding(.top, 27)
+                Spacer(minLength: 27)
+                connectionFooter
             }
         }
     }
@@ -326,6 +328,23 @@ private struct RemoteHome: View {
                 }
             }
             .padding(.top, 9)
+        }
+    }
+}
+
+// Penguin UI rotateCcw, on its 24-point grid.
+private struct RetryIcon: View {
+    var body: some View {
+        Canvas { context, size in
+            context.scaleBy(x: size.width / 24, y: size.height / 24)
+            var path = Path()
+            path.addRelativeArc(center: CGPoint(x: 12, y: 12), radius: 9,
+                                startAngle: .degrees(180), delta: .degrees(-315))
+            path.move(to: CGPoint(x: 3, y: 4))
+            path.addLine(to: CGPoint(x: 3, y: 9))
+            path.addLine(to: CGPoint(x: 8, y: 9))
+            context.stroke(path, with: .foreground,
+                           style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
         }
     }
 }

@@ -53,6 +53,8 @@ internal object RemoteWebFlow {
     fun isLanding(url: Uri) =
         isGo(url) && url.path == "/" && url.getQueryParameter("page") == "remote"
 
+    fun isLoginCallback(url: Uri) = isGo(url) && url.path == "/api/auth/oauth/callback"
+
     fun isLoginFailure(url: Uri) =
         isGo(url) && url.path == "/" && url.getQueryParameter("auth_error") != null
 

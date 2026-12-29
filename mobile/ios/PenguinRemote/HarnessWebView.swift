@@ -22,7 +22,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     enum Screen {
         case loading
         case signIn(LocalizedStringKey?)
-        case openingLogin
+        case loginProgress(LocalizedStringKey)
         case webLogin
         case harness
         case connectionOptions
@@ -122,6 +122,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private var mainFrameGeneration = 0
     private var requestingMicrophonePermission = false
     private var loginPageTimeout: Task<Void, Never>?
+    private var loginRetry: Task<Void, Never>?
+    private var didRetryLogin = false
     private var popup: WKWebView?
     private var popupTimeout: Task<Void, Never>?
     private var gatewaySigningIn = false
@@ -144,6 +146,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        // Suppress edge bounce on the shared login/Harness container without disabling scrolling.
+        webView.scrollView.bounces = false
         self.webView = webView
         focusZoom = HarnessFocusZoom(scrollView: webView.scrollView)
         super.init()
@@ -218,9 +222,29 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     func signIn() {
+        didRetryLogin = false
+        startLogin()
+    }
+
+    private func startLogin() {
         sessionConfirmed = false
         load(RemoteWebFlow.loginURL, destination: .signIn, timeoutInterval: Self.loginPageTimeoutSeconds)
-        waitForLoginPage()
+        waitForLoginPage(didRetryLogin ? "retrying_login" : "opening_login")
+    }
+
+    // Start a new OAuth flow. Never replay a form submission or a single-use callback URL.
+    private func retryLoginOnce() -> Bool {
+        guard case .signIn = destination, !didRetryLogin else { return false }
+        didRetryLogin = true
+        stop()
+        screen = .loginProgress("retrying_login")
+        loginRetry = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            loginRetry = nil
+            startLogin()
+        }
+        return true
     }
 
     func cancelSignIn() {
@@ -383,6 +407,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func stop() {
+        loginRetry?.cancel()
+        loginRetry = nil
         cancelNotificationReload()
         downloadBusy = false
         pendingLanguageSync = nil
@@ -461,16 +487,19 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         pendingNavigation = webView.load(request)
     }
 
-    private func waitForLoginPage() {
+    private func waitForLoginPage(_ message: LocalizedStringKey) {
+        // A redirect can change the phase while the original timeout is still running.
+        screen = .loginProgress(message)
         guard loginPageTimeout == nil else { return }
-        screen = .openingLogin
         loginPageTimeout = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(Self.loginPageTimeoutSeconds))
             } catch {
                 return
             }
-            self?.showLoginFailure(message: "login_timeout")
+            guard let self, !Task.isCancelled else { return }
+            if retryLoginOnce() { return }
+            showLoginFailure(message: "login_timeout")
         }
     }
 
@@ -713,21 +742,27 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 showLoginFailure()
                 return .cancel
             }
-            if RemoteWebFlow.isLanding(url) {
-                waitForLoginPage()
+            if RemoteWebFlow.isLanding(url) || RemoteWebFlow.isLoginCallback(url) {
+                waitForLoginPage("finishing_login")
+            } else if RemoteWebFlow.isGo(url), url.path == "/", url.query == nil {
+                // Go can return to its home page after a duplicate callback.
+                if !retryLoginOnce() { showLoginFailure() }
+                return .cancel
             } else if !RemoteWebFlow.isTrustedLoginPage(url) {
                 showUnsupportedLogin()
                 return .cancel
             }
         case .harness(let target):
             if RemoteWebFlow.isSameOrigin(url, as: target) {
-                if gatewaySigningIn { waitForLoginPage() }
+                if gatewaySigningIn { waitForLoginPage("connecting") }
             } else if RemoteWebFlow.isGatewayLogin(url, for: target) {
                 if !gatewaySigningIn {
                     sessionConfirmed = false
                     gatewaySigningIn = true
-                    waitForLoginPage()
+                    waitForLoginPage("connecting")
                 }
+            } else if gatewaySigningIn && RemoteWebFlow.isLoginCallback(url) {
+                waitForLoginPage("connecting")
             } else if gatewaySigningIn && RemoteWebFlow.isGo(url) && url.path == "/remote/access-denied" {
                 showAccessDenied()
                 return .cancel
@@ -751,6 +786,10 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         guard response.isForMainFrame, let http = response.response as? HTTPURLResponse,
               http.statusCode >= 400 else { return .allow }
         if canShowLogin {
+            if [408, 500, 502, 503, 504].contains(http.statusCode),
+               http.value(forHTTPHeaderField: "Retry-After") == nil, retryLoginOnce() {
+                return .cancel
+            }
             showLoginFailure()
             return .cancel
         }
@@ -862,7 +901,16 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func handleNavigationError(_ error: Error) {
-        if (error as? URLError)?.code == .cancelled { return }
+        if let code = (error as? URLError)?.code {
+            if code == .cancelled { return }
+            switch code {
+            case .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
+                 .cannotFindHost, .dnsLookupFailed:
+                if retryLoginOnce() { return }
+            default:
+                break
+            }
+        }
         if case .idle = destination { return }
         if canShowLogin { showLoginFailure() } else { showConnectionFailure() }
     }
@@ -873,7 +921,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func showUnsupportedLogin() {
-        if case .openingLogin = screen { showLoginFailure() }
+        if case .loginProgress = screen { showLoginFailure() }
         loginNotice = true
     }
 

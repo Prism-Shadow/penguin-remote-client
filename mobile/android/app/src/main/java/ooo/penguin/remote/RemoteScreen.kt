@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Handler
@@ -53,6 +54,8 @@ internal class RemoteScreen(
         bar.setBackgroundColor(activity.getColor(R.color.penguin_surface))
         root.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
         root.addView(body, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        // Disable the outer edge effect only. Login documents and Harness content can still scroll.
+        webView.overScrollMode = View.OVER_SCROLL_NEVER
         body.addView(webView, FrameLayout.LayoutParams(MATCH, MATCH))
         body.addView(overlay, FrameLayout.LayoutParams(MATCH, MATCH))
 
@@ -88,6 +91,7 @@ internal class RemoteScreen(
                 tagline.setLineHeight(dimension(lineHeight))
             }
         }
+        content.addView(Space(activity), LinearLayout.LayoutParams(MATCH, dimension(R.dimen.penguin_space_3), 1f))
         addMark(content, 104)
         content.addView(title, marginTop(R.dimen.penguin_space_4))
         content.addView(tagline, marginTop(R.dimen.penguin_space_2))
@@ -102,7 +106,8 @@ internal class RemoteScreen(
             content.addView(notice, marginTop(R.dimen.penguin_space_3))
         }
         content.addView(button(R.string.sign_in, ButtonVariant.PRIMARY, action), marginTop(R.dimen.penguin_space_5))
-        content.addView(privacyLink(), marginTop(R.dimen.penguin_space_2))
+        content.addView(Space(activity), LinearLayout.LayoutParams(MATCH, dimension(R.dimen.penguin_space_6), 1f))
+        content.addView(privacyLink(), LinearLayout.LayoutParams(MATCH, WRAP))
     }
 
     fun unavailable(title: Int, detail: Int, sessionConfirmed: Boolean, retry: () -> Unit, signOut: () -> Unit) {
@@ -113,8 +118,8 @@ internal class RemoteScreen(
         addAccountActions(content, sessionConfirmed, signOut)
     }
 
-    fun progress(isLogin: Boolean, cancel: () -> Unit) {
-        if (isLogin) showLoginHeader(cancel) else bar.visibility = View.GONE
+    fun progress(messageId: Int = R.string.connecting, cancel: (() -> Unit)? = null) {
+        if (cancel != null) showLoginHeader(cancel) else bar.visibility = View.GONE
         webView.visibility = View.INVISIBLE
         overlay.visibility = View.VISIBLE
         overlay.removeAllViews()
@@ -123,7 +128,7 @@ internal class RemoteScreen(
             indeterminateTintList = ColorStateList.valueOf(activity.getColor(R.color.penguin_accent))
         }
         content.addView(indicator, LinearLayout.LayoutParams(dp(26), dp(26)))
-        val message = label(if (isLogin) R.string.opening_login else R.string.connecting).apply {
+        val message = label(messageId).apply {
             gravity = Gravity.CENTER
         }
         content.addView(message, marginTop(R.dimen.penguin_space_3, width = WRAP))
@@ -155,7 +160,7 @@ internal class RemoteScreen(
     }
 
     private fun connectionPanel(title: Int, failed: Boolean): LinearLayout {
-        val content = showPanel(fillHeight = true)
+        val content = showPanel()
         val brand = LinearLayout(activity).apply {
             gravity = Gravity.CENTER
             addMark(this, 32)
@@ -193,13 +198,21 @@ internal class RemoteScreen(
         button(id, ButtonVariant.PRIMARY, action).apply {
             val image = activity.getDrawable(icon)!!.mutate()
             image.setTint(currentTextColor)
-            image.setBounds(0, 0, dp(17), dp(17))
+            val retry = id == R.string.retry
+            val glyph = if (retry) {
+                val gap = dimension(R.dimen.penguin_space_1)
+                val size = dimension(R.dimen.penguin_inline_glyph)
+                InsetDrawable(image, 0, 0, gap, 0).apply { setBounds(0, 0, size + gap, size) }
+            } else {
+                image.apply { setBounds(0, 0, dp(17), dp(17)) }
+            }
             val alignment = if (android.os.Build.VERSION.SDK_INT >= 29) DynamicDrawableSpan.ALIGN_CENTER
                 else DynamicDrawableSpan.ALIGN_BASELINE
             val title = activity.getString(id)
             contentDescription = title
-            text = SpannableString("$title  \uFFFC").apply {
-                setSpan(ImageSpan(image, alignment), length - 1, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text = SpannableString(if (retry) "\uFFFC$title" else "$title  \uFFFC").apply {
+                val start = if (retry) 0 else length - 1
+                setSpan(ImageSpan(glyph, alignment), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
 
@@ -289,15 +302,18 @@ internal class RemoteScreen(
         webView.visibility = View.VISIBLE
     }
 
-    private fun showPanel(fillHeight: Boolean = false, configureForWidth: ((Int) -> Unit)? = null): LinearLayout {
+    private fun showPanel(configureForWidth: ((Int) -> Unit)? = null): LinearLayout {
         bar.visibility = View.GONE
         webView.visibility = View.INVISIBLE
         overlay.visibility = View.VISIBLE
         overlay.removeAllViews()
-        val scroll = ScrollView(activity).apply { isFillViewport = true }
+        val scroll = ScrollView(activity).apply {
+            isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
         val inset = dimension(R.dimen.penguin_space_6)
-        val vertical = if (fillHeight) dimension(R.dimen.penguin_space_3) else inset
-        val center = FrameLayout(activity).apply { setPadding(inset, vertical, inset, vertical) }
+        val vertical = dimension(R.dimen.penguin_space_3)
+        val center = FrameLayout(activity).apply { setPadding(inset, vertical, inset, 0) }
         val content = object : LinearLayout(activity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 val width = minOf(MeasureSpec.getSize(widthMeasureSpec), dimension(R.dimen.penguin_panel_max_width))
@@ -305,7 +321,7 @@ internal class RemoteScreen(
                 super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
             }
         }.apply { orientation = LinearLayout.VERTICAL }
-        center.addView(content, FrameLayout.LayoutParams(MATCH, if (fillHeight) MATCH else WRAP, Gravity.CENTER))
+        center.addView(content, FrameLayout.LayoutParams(MATCH, MATCH, Gravity.CENTER))
         scroll.addView(center, FrameLayout.LayoutParams(MATCH, WRAP))
         overlay.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
         return content

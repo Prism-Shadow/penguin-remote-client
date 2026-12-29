@@ -23,6 +23,8 @@
     <dimen name="penguin_small_line_height">19.5sp</dimen>
 
     <!-- Frost's 0.28rem spacing unit and control shapes, mapped to dp. -->
+    <dimen name="penguin_inline_glyph">13sp</dimen>
+    <dimen name="penguin_space_1">4.5dp</dimen>
     <dimen name="penguin_space_2">9dp</dimen>
     <dimen name="penguin_space_3">13.5dp</dimen>
     <dimen name="penguin_space_4">18dp</dimen>

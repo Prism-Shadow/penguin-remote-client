@@ -13,6 +13,8 @@
     <string name="connection_options">Connection options</string>
     <string name="resume_harness">Continue using Harness</string>
     <string name="opening_login">Opening sign-in…</string>
+    <string name="finishing_login">Finishing sign-in…</string>
+    <string name="retrying_login">Retrying sign-in…</string>
     <string name="connecting">Connecting…</string>
     <string name="login_failed">Sign-in was not completed. Try again.</string>
     <string name="login_timeout">The sign-in page took too long to load. Try again.</string>

@@ -14,6 +14,8 @@
 "connection_options" = "Connection options";
 "resume_harness" = "Continue using Harness";
 "opening_login" = "Opening sign-in…";
+"finishing_login" = "Finishing sign-in…";
+"retrying_login" = "Retrying sign-in…";
 "connecting" = "Connecting…";
 "login_failed" = "Sign-in was not completed. Try again.";
 "login_timeout" = "The sign-in page took too long to load. Try again.";

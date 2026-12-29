@@ -87,6 +87,9 @@ class MainActivity : Activity() {
     private var showingConnectionOptions = false
     private var systemBackCallback: OnBackInvokedCallback? = null
     private var timeout: Runnable? = null
+    private var pendingLoginMessage: Int? = null
+    private var loginRetry: Runnable? = null
+    private var didRetryLogin = false
     private var deviceProbe: String? = null
     private var popup: WebView? = null
     private val popupTimeout = Runnable { closePopup() }
@@ -426,7 +429,11 @@ class MainActivity : Activity() {
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (isCurrentMainRequest(view, request)) showNavigationFailure()
+                if (!isCurrentMainRequest(view, request)) return
+                when (error.errorCode) {
+                    ERROR_TIMEOUT, ERROR_CONNECT, ERROR_HOST_LOOKUP, ERROR_IO -> if (retryLoginOnce()) return
+                }
+                showNavigationFailure()
             }
 
             override fun onReceivedHttpError(
@@ -438,10 +445,13 @@ class MainActivity : Activity() {
                 if (pendingMainHttpError != null) return
                 val page = mainPage ?: return
                 val status = errorResponse.statusCode
+                val retryable = status in setOf(408, 500, 502, 503, 504) &&
+                    errorResponse.responseHeaders?.keys?.none { it.equals("Retry-After", ignoreCase = true) } != false
                 pendingMainHttpError = object : Runnable {
                     override fun run() {
                         if (pendingMainHttpError !== this || view !== webView || mainPage != page) return
                         clearMainHttpError()
+                        if (retryable && retryLoginOnce()) return
                         if (!fallBackFromMissingPage(page, status)) showNavigationFailure()
                     }
                 }.also { handler.postDelayed(it, HTTP_ERROR_GRACE_MS) }
@@ -683,7 +693,24 @@ class MainActivity : Activity() {
     private fun showSignIn(message: Int? = null) {
         sessionConfirmed = false
         unload()
-        screen.signIn(message) { open(RemoteWebFlow.loginUrl, Destination.SignIn) }
+        screen.signIn(message) {
+            didRetryLogin = false
+            open(RemoteWebFlow.loginUrl, Destination.SignIn)
+        }
+    }
+
+    // Restart from the login entry point, never replay a form or single-use callback.
+    private fun retryLoginOnce(): Boolean {
+        if (destination != Destination.SignIn || didRetryLogin) return false
+        didRetryLogin = true
+        stop()
+        screen.progress(R.string.retrying_login) { showSignIn() }
+        loginRetry = Runnable {
+            loginRetry = null
+            open(RemoteWebFlow.loginUrl, Destination.SignIn)
+        }.also { handler.postDelayed(it, 800L) }
+        updateSystemBack()
+        return true
     }
 
     private fun supportsHarnessWebView(): Boolean =
@@ -705,7 +732,9 @@ class MainActivity : Activity() {
         destination = target
         mainPage = Uri.parse(url)
         if (target is Destination.Harness) registerConnectionBridge(target)
-        waitForPage(target == Destination.SignIn)
+        if (target == Destination.SignIn) {
+            waitForPage(if (didRetryLogin) R.string.retrying_login else R.string.opening_login)
+        } else waitForPage()
         val cookies = CookieManager.getInstance()
         if ((target == Destination.SignIn || target == Destination.Devices) && authCenterLanguagePreference(cookies) == null) {
             val sync = Any()
@@ -800,20 +829,33 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun waitForPage(isLogin: Boolean) {
+    private fun waitForPage(loginMessage: Int? = null) {
+        // Redirects can change the message without renewing the login timeout.
+        if (loginMessage != null && pendingLoginMessage != null) {
+            if (loginMessage != pendingLoginMessage) {
+                pendingLoginMessage = loginMessage
+                screen.progress(loginMessage) { showSignIn() }
+            }
+            return
+        }
         clearTimeout()
         closePopup()
         webView.settings.setSupportMultipleWindows(false)
         showingConnectionOptions = false
         updateSystemBack()
-        screen.progress(isLogin) { showSignIn() }
+        pendingLoginMessage = loginMessage
+        if (loginMessage != null) screen.progress(loginMessage) { showSignIn() }
+        else screen.progress()
         timeout = Runnable {
             if (consumeMainHttpError()) return@Runnable
-            if (isLogin) showSignIn(R.string.login_timeout) else showConnectionFailure()
+            if (loginMessage != null) {
+                if (!retryLoginOnce()) showSignIn(R.string.login_timeout)
+            } else showConnectionFailure()
         }.also { handler.postDelayed(it, PAGE_TIMEOUT_MS) }
     }
 
     private fun clearTimeout() {
+        pendingLoginMessage = null
         timeout?.let(handler::removeCallbacks)
         timeout = null
     }
@@ -844,6 +886,8 @@ class MainActivity : Activity() {
     }
 
     private fun resetNavigation() {
+        loginRetry?.let(handler::removeCallbacks)
+        loginRetry = null
         pendingLanguageSync = null
         completionNotifications.cancelPermissionReply()
         cancelMicrophoneRequest()
@@ -873,8 +917,12 @@ class MainActivity : Activity() {
                     showSignIn(R.string.login_failed)
                     return false
                 }
-                if (RemoteWebFlow.isLanding(url)) {
-                    if (timeout == null) waitForPage(true)
+                if (RemoteWebFlow.isLanding(url) || RemoteWebFlow.isLoginCallback(url)) {
+                    waitForPage(R.string.finishing_login)
+                } else if (RemoteWebFlow.isGo(url) && url.path == "/" && url.query == null) {
+                    // A duplicate callback may land on Go's home page instead of Remote.
+                    if (!retryLoginOnce()) showSignIn(R.string.login_failed)
+                    return false
                 } else if (!RemoteWebFlow.isTrustedLoginPage(url)) {
                     handleUnsupportedLogin()
                     return false
@@ -882,15 +930,16 @@ class MainActivity : Activity() {
             }
             is Destination.Harness -> when {
                 RemoteWebFlow.sameOrigin(url, target.target) -> {
-                    if (gatewaySigningIn && timeout == null) waitForPage(true)
+                    if (gatewaySigningIn) waitForPage(R.string.connecting)
                 }
                 RemoteWebFlow.isGatewayLogin(url, target.target) -> {
                     if (!gatewaySigningIn) {
                         sessionConfirmed = false
                         gatewaySigningIn = true
-                        waitForPage(true)
+                        waitForPage(R.string.connecting)
                     }
                 }
+                gatewaySigningIn && RemoteWebFlow.isLoginCallback(url) -> waitForPage(R.string.connecting)
                 gatewaySigningIn && RemoteWebFlow.isGo(url) && url.path == "/remote/access-denied" -> {
                     showUnavailable(R.string.access_denied, R.string.access_denied_detail)
                     return false
@@ -917,7 +966,7 @@ class MainActivity : Activity() {
             Destination.Idle -> Unit
             Destination.Devices, Destination.SignIn -> if (RemoteWebFlow.isLanding(url) && deviceProbe == null) {
                 destination = Destination.Devices
-                waitForPage(false)
+                waitForPage()
                 val probe = UUID.randomUUID().toString()
                 deviceProbe = probe
                 webView.evaluateJavascript(RemoteWebFlow.devicesScript(probe), null)
@@ -931,9 +980,10 @@ class MainActivity : Activity() {
                 lastHarnessPage = url
                 webView.settings.setSupportMultipleWindows(true)
                 updateSystemBack()
+                // A new document can finish loading behind the connection options.
+                webView.evaluateJavascript(connectionMenuScript, null)
                 if (!showingConnectionOptions) {
                     screen.showHarness()
-                    webView.evaluateJavascript(connectionMenuScript, null)
                     webView.evaluateJavascript("window.PenguinRemoteRefreshNotifications?.()", null)
                 }
                 if (selectFilesAgain) {
@@ -1026,7 +1076,7 @@ class MainActivity : Activity() {
     private fun signOut() {
         sessionConfirmed = false
         unload()
-        screen.progress(false) {}
+        screen.progress()
         RemotePush.logout(applicationContext) { finishLocalSignOut() }
     }
 
@@ -1038,7 +1088,7 @@ class MainActivity : Activity() {
         selectFilesAgain = false
         downloads.reset()
         unload()
-        screen.progress(false) {}
+        screen.progress()
         preferences.edit().remove(SESSION_HINT).apply()
         val cookies = CookieManager.getInstance()
         fun clearCookiesAndRestoreLanguage(languageCookie: String?) {
@@ -1073,7 +1123,7 @@ class MainActivity : Activity() {
         if (canHandleBack()) handleBack() else super.onBackPressed()
     }
 
-    private fun canHandleBack() = isLogin() || (harnessOpened && !showingConnectionOptions)
+    private fun canHandleBack() = isLogin() || loginRetry != null || (harnessOpened && !showingConnectionOptions)
 
     private fun updateSystemBack() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -1090,7 +1140,7 @@ class MainActivity : Activity() {
     }
 
     private fun handleBack() {
-        if (isLogin()) {
+        if (isLogin() || loginRetry != null) {
             showSignIn()
             return
         }
