@@ -442,7 +442,7 @@ digests, then publishes with `--latest=false`. It checks that `/releases/latest`
 identifies a desktop release before and after publication. Only `desktop-v*` tags
 trigger desktop publication.
 
-GitHub assets include `penguin-remote-android-<versionName>-unsigned.apk`,
+GitHub assets include `penguin-remote-android-<versionName>.apk`,
 `release-manifest.json` and `SHA256SUMS.txt`. The release manifest is also the
 source of both latest pointers. It records `schemaVersion`,
 `tag`, `versionName`, `versionCode`, `sourceCommit`, `apkFile`, `apkUrl`, `size`
@@ -450,6 +450,8 @@ source of both latest pointers. It records `schemaVersion`,
 the latest Android metadata. Both manifests use the same GitHub Release
 `browser_download_url` for `apkUrl`. The publisher checks the repository, exact
 tag and APK filename before using the URL in queries and the workflow summary.
+The APK is unsigned. The original `android-v0.1.0` asset retains its
+`-unsigned.apk` suffix so that its published URL and checksum file remain valid.
 If GitHub downloads are unavailable, OSS
 can still report the latest mirrored version, but cannot serve as an independent
 APK download fallback.

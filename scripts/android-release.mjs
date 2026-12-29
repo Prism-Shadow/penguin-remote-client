@@ -40,10 +40,13 @@ export function buildVersion(metadata) {
   return { versionName: output.versionName, versionCode: output.versionCode };
 }
 
+const apkName = versionName => `penguin-remote-android-${versionName}.apk`;
+const legacyApk = "penguin-remote-android-0.1.0-unsigned.apk";
+
 export function manifestFor(repository, { versionName, versionCode }, sourceCommit, apk) {
   validateVersion({ versionName, versionCode });
   const tag = androidTag(versionName);
-  const apkFile = `penguin-remote-android-${versionName}-unsigned.apk`;
+  const apkFile = apkName(versionName);
   return { schemaVersion: 1, tag, versionName, versionCode, sourceCommit, apkFile,
     apkUrl: `https://github.com/${repository}/releases/download/${tag}/${apkFile}`,
     size: apk.length, sha256: sha256(apk) };
@@ -52,7 +55,9 @@ export function manifestFor(repository, { versionName, versionCode }, sourceComm
 export function validateManifest(m, tag, repository) {
   const base = `https://github.com/${repository}/releases/download`;
   validateVersion(m);
-  const file = `penguin-remote-android-${m.versionName}-unsigned.apk`;
+  // The first public release has immutable download links and checksums.
+  const legacy = m.versionName === "0.1.0" && m.apkFile === legacyApk;
+  const file = legacy ? legacyApk : apkName(m.versionName);
   if (m.schemaVersion !== 1 || m.tag !== tag || androidTag(m.versionName) !== tag ||
       typeof m.sourceCommit !== "string" || !/^[a-f0-9]{40}$/.test(m.sourceCommit) ||
       m.apkFile !== file || m.apkUrl !== `${base}/${tag}/${file}` ||
@@ -308,11 +313,12 @@ async function publishRelease(gh, directory, sourceCommit) {
     throw new Error("Conflicting Android tag or release: " + tag);
   }
   if (existing && !existing.draft) {
-    for (const asset of existing.assets) {
-      if (!files.has(asset.name)) throw new Error("Unexpected asset: " + asset.name);
-      verifyAsset(existing, asset.name, files.get(asset.name));
-    }
-    return readRelease(gh, existing);
+    const published = readRelease(gh, existing);
+    verifyAsset(existing, published.apkFile, apk);
+    // Preserve the verified original filename and URL on an identical retry.
+    const expected = { ...m, apkFile: published.apkFile, apkUrl: published.apkUrl };
+    verifyAsset(existing, manifestFile, jsonBytes(expected));
+    return published;
   }
   if (latest && m.versionCode <= latest.versionCode) throw new Error("Android versionCode must increase");
   const pointerHead = gh.pointerHead();
