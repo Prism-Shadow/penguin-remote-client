@@ -36,6 +36,10 @@ enum RemoteWebFlow {
             .queryItems?.contains(URLQueryItem(name: "page", value: "remote")) == true
     }
 
+    static func isLoginCallback(_ url: URL) -> Bool {
+        isGo(url) && url.path == "/api/auth/oauth/callback"
+    }
+
     static func isLoginFailure(_ url: URL) -> Bool {
         isGo(url) && url.path == "/" && URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?.contains(where: { $0.name == "auth_error" }) == true

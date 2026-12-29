@@ -1,4 +1,5 @@
 (() => {
+    if (window !== window.top) return;
     const bridge = window.webkit?.messageHandlers?.PenguinRemoteConnection ?? window.PenguinRemoteConnection;
     const installed = "data-penguin-remote-menu-installed";
     const entryMarker = "data-penguin-remote-connection";
@@ -81,8 +82,22 @@
     }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-expanded"] });
     syncMenu();
 
-    // Match only the mobile navigation drawer's own safe-area wrapper.
     const style = document.createElement("style");
-    style.textContent = '.anim-drawer-left > div:has(> .h-full.bg-surface-muted) { background: var(--ui-surface-muted); }';
+    style.textContent = `
+        /* Keep small insets intact. Reclaim at most 12px above the home indicator. */
+        :root {
+            --penguin-remote-inset: env(safe-area-inset-bottom, 0px);
+            --penguin-remote-bottom: calc(var(--penguin-remote-inset) - clamp(0px, var(--penguin-remote-inset) - 22px, 12px));
+        }
+        .anim-drawer-left > div:has(> .h-full.bg-surface-muted) {
+            background: var(--ui-surface-muted);
+            padding-bottom: var(--penguin-remote-bottom);
+        }
+        @media (width < 48rem) {
+            .shrink-0.border-t[class~="pb-[calc(0.75rem+env(safe-area-inset-bottom))]"] {
+                padding-bottom: calc(0.75rem + var(--penguin-remote-bottom));
+            }
+        }
+    `;
     document.head.append(style);
 })();

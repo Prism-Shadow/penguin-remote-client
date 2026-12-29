@@ -13,7 +13,9 @@
 "reconnect" = "重新连接";
 "connection_options" = "连接选项";
 "resume_harness" = "继续使用 Harness";
-"opening_login" = "正在打开登录";
+"opening_login" = "正在打开登录页";
+"finishing_login" = "正在完成登录";
+"retrying_login" = "正在重试登录";
 "connecting" = "正在连接";
 "login_failed" = "登录未完成，请重试。";
 "login_timeout" = "登录页面加载超时，请重试。";
@@ -22,7 +24,7 @@
 "no_tunnel" = "没有可用的远程链接";
 "no_tunnel_detail" = "请在电脑上的 Penguin Remote 打开远程访问，然后重试。";
 "connection_failed" = "无法连接 Harness";
-"connection_failed_detail" = "请检查手机网络和电脑上的远程访问，然后重试。";
+"connection_failed_detail" = "请确认手机网络正常，\n并在电脑上开启远程访问。";
 "access_denied" = "暂时无法使用远程访问";
 "access_denied_detail" = "请在 Penguin Go 检查当前账号的 Remote 权限和订阅。";
 "download_failed" = "无法下载或保存文件，请重试。";

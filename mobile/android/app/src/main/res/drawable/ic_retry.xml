@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="17dp"
-    android:height="17dp"
+    android:width="@dimen/penguin_inline_glyph"
+    android:height="@dimen/penguin_inline_glyph"
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
-        android:pathData="M3.5,10 A9,9 0,1 1,4.5,17 M3.5,4.5 V10 H9"
+        android:pathData="M3 12a9 9 0 1 0 2.64-6.36M3 4v5h5"
         android:strokeColor="@color/penguin_accent_foreground"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:strokeWidth="2" />
+        android:strokeWidth="1.6" />
 </vector>
