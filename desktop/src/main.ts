@@ -17,7 +17,7 @@ import {
 } from "./runtime.js";
 
 import {startSystemBridge} from "./network.js";
-import { appendDesktopLog } from "./logging.js";
+import { appendDesktopLog, desktopLogSink, nativeLogLines } from "./logging.js";
 import { createNetworkDiagnostics } from "./network-diagnostics.js";
 import { readTheme, themeBackgroundColor } from "./theme.js";
  let networkBridge: Awaited<ReturnType<typeof startSystemBridge>> | null = null;
@@ -33,6 +33,11 @@ let remoteProcess: ChildProcess | null = null;
 let appOrigin: string | null = null;
 let quitting = false;
 let updateBridge: Awaited<ReturnType<typeof startUpdateBridge>> | null = null;
+const appendLog = desktopLogSink(message =>
+  appendDesktopLog(path.join(app.getPath("userData"), "penguin-remote.log"), message));
+function logUpdate(message: string): void {
+  appendLog("[updater] " + message.replace(/(error|failed):[\s\S]*/i, "$1"));
+}
 const autoUpdater = process.platform === "win32" ? new WindowsUpdater() : electronUpdater.autoUpdater;
 autoUpdater.logger = null;
 const updates = new UpdateController(autoUpdater, app.getVersion(), updateUnsupportedReason(
@@ -41,23 +46,10 @@ const updates = new UpdateController(autoUpdater, app.getVersion(), updateUnsupp
   // Keep the existing before-quit cleanup. On macOS the updater first prepares
   // the native installation; a preparation error must leave the client running.
   autoUpdater.quitAndInstall(false, true);
-}, message => appendLog("[updater] " + message), () => selectUpdateFeed({
+}, logUpdate, () => selectUpdateFeed({
   fetchFn: (url, init) => net.fetch(url, init),
-  log: message => appendLog("[updater] " + message),
+  log: logUpdate,
 }));
-
-function appendLog(message: string): void {
-  try {
-    const userData = app.getPath("userData");
-    fs.mkdirSync(userData, { recursive: true });
-    appendDesktopLog(
-      path.join(userData, "penguin-remote.log"),
-      message,
-    );
-  } catch {
-    // Logging must never prevent the desktop shell from starting or stopping.
-  }
-}
 
 function buildConfig(): DesktopBuildConfig {
   const configPath = path.join(app.getAppPath(), "dist", "build-config.json");
@@ -67,7 +59,7 @@ function buildConfig(): DesktopBuildConfig {
       return { penguinGoUrl: value.penguinGoUrl.trim() };
     }
   } catch (error) {
-    appendLog("Could not read build config: " + String(error));
+    appendLog("Could not read build config");
   }
   return { penguinGoUrl: DEFAULT_PENGUIN_GO_URL };
 }
@@ -87,7 +79,7 @@ async function startRemoteProcess(): Promise<string> {
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   networkBridge = await startSystemBridge(
     url => session.defaultSession.resolveProxy(url),
-    process.env.PENGUIN_REMOTE_DIAGNOSTICS === "1" ? createNetworkDiagnostics(path.join(userData, "network-diagnostics.log")) : undefined,
+    createNetworkDiagnostics(path.join(userData, "network-diagnostics.log"), process.env.PENGUIN_REMOTE_DIAGNOSTICS === "1"),
   );
  const args = [
     "app",
@@ -99,7 +91,7 @@ async function startRemoteProcess(): Promise<string> {
     "-penguin-go-url",
     penguinGoURL,
   ];
-  appendLog("Starting bundled client from " + executable);
+  appendLog("Starting bundled client");
 
   const child = spawn(executable, args, {
     cwd: userData,
@@ -121,10 +113,12 @@ async function startRemoteProcess(): Promise<string> {
       reject(new Error("Timed out starting Penguin Remote.\n\n" + stderr.trim()));
     }, START_TIMEOUT_MS);
 
+    const logOutput = nativeLogLines(appendLog);
+    const logError = nativeLogLines(appendLog);
     child.stdout.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       if (!settled) stdout = (stdout + text).slice(-16_384);
-      appendLog(text.trimEnd());
+      logOutput(text);
       const readyURL = readyURLFromOutput(stdout);
       if (!settled && readyURL !== null) {
         settled = true;
@@ -135,7 +129,7 @@ async function startRemoteProcess(): Promise<string> {
     child.stderr.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
       if (!settled) stderr = (stderr + text).slice(-16_384);
-      appendLog(text.trimEnd());
+      logError(text);
     });
     child.once("error", (error) => {
       if (settled) return;

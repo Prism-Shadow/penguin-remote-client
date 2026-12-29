@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fatedier/frp/client"
 	frplog "github.com/fatedier/frp/pkg/util/log"
 	"github.com/fatedier/frp/pkg/util/xlog"
 	goliblog "github.com/fatedier/golib/log"
@@ -215,6 +216,43 @@ func TestDiagnosticMuxEventsUseRealTraceWriterCaller(t *testing.T) {
 		}
 		if event.Event != expected[i].event || event.Reason != expected[i].reason {
 			t.Fatalf("unexpected yamux event: %+v", event)
+		}
+	}
+}
+
+func TestLifecycleDiagnosticLevelsAndTerminalDenials(t *testing.T) {
+	previous := activeDiagnostics
+	defer func() { activeDiagnostics = previous }()
+	for _, verbose := range []bool{false, true} {
+		var out bytes.Buffer
+		w, finish := newTestDiagnosticWriter(t, &out)
+		w.verbose = verbose
+		activeDiagnostics = w
+		r := &Runner{}
+		r.protocolError("NewProxy", "penguin_remote:proxy_wait:retry")
+		if r.ConnectionPhase() != "proxy_wait" {
+			t.Fatal("proxy rejection lost")
+		}
+		r.observe(client.TunnelEvent{Event: "connect_attempt", Attempt: 2})
+		if r.ConnectionPhase() != "" {
+			t.Fatal("stale proxy phase")
+		}
+		for _, event := range []string{"heartbeat_scheduled", "heartbeat_write_started", "heartbeat_write_completed", "heartbeat_pong_received", "work_ready", "work_established"} {
+			r.observe(client.TunnelEvent{Event: event, Attempt: 2})
+		}
+		r.observe(client.TunnelEvent{Event: "control_closed", Attempt: 2})
+		for _, code := range []string{"device_revoked", "subscription_expired", "grant_superseded"} {
+			ctx, cancel := context.WithCancel(t.Context())
+			runner := &Runner{cancel: cancel, denial: make(chan *ProtocolDenial, 1)}
+			runner.protocolError("NewProxy", "penguin_remote:"+code+":stop")
+			if ctx.Err() == nil || len(runner.denial) != 1 {
+				t.Fatal("terminal denial did not stop control")
+			}
+			cancel()
+		}
+		finish()
+		if strings.Contains(out.String(), "heartbeat_write_completed") != verbose || strings.Contains(out.String(), "work_ready") != verbose || !strings.Contains(out.String(), "control_closed") {
+			t.Fatalf("incorrect diagnostic level: %s", out.String())
 		}
 	}
 }

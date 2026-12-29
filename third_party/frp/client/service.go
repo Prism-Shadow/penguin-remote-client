@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -43,7 +44,6 @@ import (
 	httppkg "github.com/fatedier/frp/pkg/util/http"
 	"github.com/fatedier/frp/pkg/util/log"
 	netpkg "github.com/fatedier/frp/pkg/util/net"
-	"github.com/fatedier/frp/pkg/util/wait"
 	"github.com/fatedier/frp/pkg/util/xlog"
 	"github.com/fatedier/frp/pkg/vnet"
 )
@@ -58,16 +58,9 @@ func init() {
 	}
 }
 
-type cancelErr struct {
-	Err error
-}
-
-func (e cancelErr) Error() string {
-	return e.Err.Error()
-}
-
 // ServiceOptions contains options for creating a new client service.
 type ServiceOptions struct {
+	Observe       func(TunnelEvent)
 	ProtocolError func(operation, code string)
 	Common        *v1.ClientCommonConfig
 
@@ -166,6 +159,8 @@ type Service struct {
 	connectorCreator func(context.Context, *v1.ClientCommonConfig) Connector
 	handleWorkConnCb func(*v1.ProxyBaseConfig, net.Conn, *msg.StartWorkConn) bool
 	protocolError    func(string, string)
+	observe          func(TunnelEvent)
+	registered       atomic.Bool
 }
 
 func NewService(options ServiceOptions) (*Service, error) {
@@ -221,6 +216,7 @@ func NewService(options ServiceOptions) (*Service, error) {
 		connectorCreator: options.ConnectorCreator,
 		handleWorkConnCb: options.HandleWorkConnCb,
 		protocolError:    options.ProtocolError,
+		observe:          options.Observe,
 	}
 
 	if webServer != nil {
@@ -241,6 +237,7 @@ func (svr *Service) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	svr.ctx = xlog.NewContext(ctx, xlog.FromContextSafe(ctx))
 	svr.cancel = cancel
+	defer cancel(nil)
 	svr.lifecycleMu.Unlock()
 
 	// set custom DNSServer
@@ -273,122 +270,129 @@ func (svr *Service) Run(ctx context.Context) error {
 		}()
 	}
 
-	// first login to frps
-	svr.loopLoginUntilSuccess(30*time.Second, lo.FromPtr(svr.common.LoginFailExit))
-	ctl := svr.ctl
-	if ctl == nil {
-		cause := context.Cause(svr.ctx)
-		cancelCause := cancelErr{}
-		svr.stop()
-		if errors.As(cause, &cancelCause) {
-			return fmt.Errorf("login to the server failed: %v. With loginFailExit enabled, no additional retries will be attempted", cancelCause.Err)
+	// A single owner serializes attempts, teardown and retry. Never publish a
+	// controller after shutdown or overlap two generations of protocol callbacks.
+	defer svr.stop()
+	var failures, retries int
+	var outage time.Time
+	var loggedIn bool
+	for svr.ctx.Err() == nil {
+		ctx, cancelAttempt := context.WithCancel(svr.ctx)
+		trace := &attemptTrace{id: attemptSequence.Add(1), observe: svr.observe, retries: retries, outage: outage}
+		ctx = context.WithValue(ctx, traceKey{}, trace)
+		started := time.Now()
+		trace.emit("connect_attempt", "", nil, 0)
+		dialer := controlSessionDialer{
+			ctx: ctx, common: svr.common, auth: svr.auth, clientSpec: svr.clientSpec,
+			vnetController: svr.vnetController, connectorCreator: svr.connectorCreator,
+			protocolError: svr.protocolError,
 		}
-		return cause
+		session, err := dialer.Dial(svr.runID)
+		if err != nil {
+			trace.emit("connect_failed", failureStage(err, "login"), err, time.Since(started))
+			cancelAttempt()
+			if !loggedIn && lo.FromPtr(svr.common.LoginFailExit) && svr.ctx.Err() == nil {
+				return fmt.Errorf("login to the server failed: %v. With loginFailExit enabled, no additional retries will be attempted", err)
+			}
+			if outage.IsZero() {
+				outage = started
+			}
+		} else {
+			loggedIn = true
+			svr.runID = session.RunID
+			trace.emit("connection_established", "", nil, time.Since(started))
+			session.ProtocolError = svr.protocolError
+			ctl, err := NewControl(ctx, session)
+			if err != nil || ctx.Err() != nil {
+				cancelAttempt()
+				session.Conn.Close()
+				session.Connector.Close()
+				return err
+			}
+			ctl.cancel = cancelAttempt
+			if !lo.FromPtr(svr.common.Transport.TCPMux) && svr.common.Transport.Protocol == "tcp" {
+				ctl.workLifetime = svr.ctx
+			}
+			ctl.everRegistered = &svr.registered
+			ctl.SetInWorkConnCallback(svr.handleWorkConnCb)
+			svr.cfgMu.RLock()
+			proxies, visitors := svr.proxyCfgs, svr.visitorCfgs
+			svr.cfgMu.RUnlock()
+			svr.ctlMu.Lock()
+			svr.ctl = ctl
+			svr.ctlMu.Unlock()
+			ctl.Run(proxies, visitors)
+			select {
+			case <-ctl.Done():
+			case <-svr.ctx.Done():
+				ctl.GracefulClose(time.Duration(svr.gracefulShutdownDuration.Load()))
+				<-ctl.Done()
+			}
+			cancelAttempt()
+			svr.ctlMu.Lock()
+			svr.ctl = nil
+			svr.ctlMu.Unlock()
+			if ctl.ready {
+				// Count only time covered by successful heartbeats. Silence at
+				// the end of a short-lived session must not reset the backoff.
+				end := ctl.closedAt
+				if ctl.gotPong.Load() {
+					last := ctl.lastPong.Load().(time.Time)
+					interval := time.Duration(svr.common.Transport.HeartbeatInterval) * time.Second
+					if last.Add(interval).Before(end) {
+						end = last.Add(interval)
+					}
+				}
+				failures = resetAfterStable(failures, end.Sub(*ctl.registeredAt.Load()))
+				retries = 0
+				outage = time.Time{}
+			}
+			if outage.IsZero() {
+				outage = ctl.closedAt
+			}
+		}
+		if svr.ctx.Err() != nil {
+			break
+		}
+		failures++
+		retries++
+		delay := retryDelay(failures, err == nil)
+		retryTrace := *trace
+		retryTrace.retries = retries
+		retryTrace.emit("retry_scheduled", "", nil, delay)
+		before := time.Now()
+		timer := time.NewTimer(delay)
+		select {
+		case <-svr.ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+			retryTrace.emit("retry_wait_completed", "", nil, time.Since(before))
+		}
 	}
-
-	go svr.keepControllerWorking(ctl)
-
-	<-svr.ctx.Done()
-	svr.stop()
+	// The adapter distinguishes rejection of a saved grant on initial login
+	// from takeover of a previously established control.
+	if !loggedIn {
+		return context.Cause(svr.ctx)
+	}
 	return nil
 }
 
-func (svr *Service) keepControllerWorking(ctl *Control) {
-	<-ctl.Done()
-
-	// There is a situation where the login is successful but due to certain reasons,
-	// the control immediately exits. It is necessary to limit the frequency of reconnection in this case.
-	// The interval for the first three retries in 1 minute will be very short, and then it will increase exponentially.
-	// The maximum interval is 20 seconds.
-	wait.BackoffUntil(func() (bool, error) {
-		// loopLoginUntilSuccess is another layer of loop that will continuously attempt to
-		// login to the server until successful.
-		svr.loopLoginUntilSuccess(30*time.Second, false)
-		svr.ctlMu.RLock()
-		ctl := svr.ctl
-		svr.ctlMu.RUnlock()
-		if ctl != nil {
-			<-ctl.Done()
-			return false, errors.New("control is closed and try another loop")
-		}
-		// If the control is nil, it means that the login failed and the service is also closed.
-		return false, nil
-	}, wait.NewFastBackoffManager(
-		wait.FastBackoffOptions{
-			Duration:        time.Second,
-			Factor:          2,
-			Jitter:          0.1,
-			MaxDuration:     30 * time.Second,
-			FastRetryCount:  0,
-			FastRetryDelay:  200 * time.Millisecond,
-			FastRetryWindow: time.Minute,
-			FastRetryJitter: 0.5,
-		},
-	), true, svr.ctx.Done())
-}
-
-func (svr *Service) loopLoginUntilSuccess(maxInterval time.Duration, firstLoginExit bool) {
-	xl := xlog.FromContextSafe(svr.ctx)
-
-	loginFunc := func() (bool, error) {
-		xl.Infof("try to connect to server...")
-		dialer := &controlSessionDialer{
-			ctx:              svr.ctx,
-			common:           svr.common,
-			auth:             svr.auth,
-			clientSpec:       svr.clientSpec,
-			vnetController:   svr.vnetController,
-			connectorCreator: svr.connectorCreator,
-			protocolError:    svr.protocolError,
-		}
-		sessionCtx, err := dialer.Dial(svr.runID)
-		if err != nil {
-			xl.Warnf("connect to server error: %v", err)
-			if firstLoginExit {
-				svr.cancel(cancelErr{Err: err})
-			}
-			return false, err
-		}
-
-		svr.runID = sessionCtx.RunID
-		xl.AddPrefix(xlog.LogPrefix{Name: "runID", Value: svr.runID})
-		xl.Infof("login to server success, get run id [%s]", svr.runID)
-
-		svr.cfgMu.RLock()
-		proxyCfgs := svr.proxyCfgs
-		visitorCfgs := svr.visitorCfgs
-		svr.cfgMu.RUnlock()
-
-		sessionCtx.ProtocolError = svr.protocolError
-		ctl, err := NewControl(svr.ctx, sessionCtx)
-		if err != nil {
-			sessionCtx.Conn.Close()
-			sessionCtx.Connector.Close()
-			xl.Errorf("new control error: %v", err)
-			return false, err
-		}
-		ctl.SetInWorkConnCallback(svr.handleWorkConnCb)
-
-		ctl.Run(proxyCfgs, visitorCfgs)
-		// close and replace previous control
-		svr.ctlMu.Lock()
-		if svr.ctl != nil {
-			svr.ctl.Close()
-		}
-		svr.ctl = ctl
-		svr.ctlMu.Unlock()
-		return true, nil
+func resetAfterStable(failures int, elapsed time.Duration) int {
+	if elapsed >= time.Minute {
+		return 0
 	}
-
-	// try to reconnect to server until success
-	wait.BackoffUntil(loginFunc, wait.NewFastBackoffManager(
-		wait.FastBackoffOptions{
-			Duration:    time.Second,
-			Factor:      2,
-			Jitter:      0.1,
-			MaxDuration: maxInterval,
-		}), true, svr.ctx.Done())
+	return failures
 }
+
+func retryDelay(failures int, disconnected bool) time.Duration {
+	if failures == 1 && disconnected {
+		return 200*time.Millisecond + rand.N(400*time.Millisecond)
+	}
+	base := time.Second << min(failures-1, 3)
+	return base + rand.N(base/2)
+}
+
+func (svr *Service) EverRegistered() bool { return svr.registered.Load() }
 
 func (svr *Service) UpdateAllConfigurer(proxyCfgs []v1.ProxyConfigurer, visitorCfgs []v1.VisitorConfigurer) error {
 	svr.cfgMu.Lock()
@@ -481,10 +485,9 @@ func (svr *Service) stop() {
 
 func (svr *Service) getProxyStatus(name string) (*proxy.WorkingStatus, bool) {
 	svr.ctlMu.RLock()
+	defer svr.ctlMu.RUnlock()
 	ctl := svr.ctl
-	svr.ctlMu.RUnlock()
-
-	if ctl == nil {
+	if ctl == nil || !ctl.healthy() {
 		return nil, false
 	}
 	return ctl.pm.GetProxyStatus(name)

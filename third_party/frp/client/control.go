@@ -21,6 +21,7 @@ package client
 import (
 	"context"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -71,7 +72,22 @@ type Control struct {
 	// manage all visitors
 	vm *visitor.Manager
 
-	doneCh chan struct{}
+	doneCh           chan struct{}
+	cancel           context.CancelFunc
+	workLifetime     context.Context
+	closing          atomic.Bool
+	closeOnce        sync.Once
+	pending          sync.WaitGroup
+	trace            *attemptTrace
+	registeredAt     atomic.Pointer[time.Time]
+	registrationSent atomic.Pointer[time.Time]
+	everRegistered   *atomic.Bool
+	gotPong          atomic.Bool
+	lastScheduled    atomic.Pointer[time.Time]
+	lastWritten      atomic.Pointer[time.Time]
+	started          time.Time
+	ready            bool
+	closedAt         time.Time
 
 	// of time.Time, last time got the Pong message
 	lastPong atomic.Value
@@ -90,13 +106,15 @@ func NewControl(ctx context.Context, sessionCtx *SessionContext) (*Control, erro
 	// new xlog instance
 	ctl := &Control{
 		ctx:        ctx,
+		trace:      traceFrom(ctx),
+		started:    time.Now(),
 		xl:         xlog.FromContextSafe(ctx),
 		sessionCtx: sessionCtx,
 		doneCh:     make(chan struct{}),
 	}
 	ctl.lastPong.Store(time.Now())
 
-	ctl.msgDispatcher = msg.NewDispatcher(&diagnosticControlReadWriter{ReadWriter: sessionCtx.Conn, xl: ctl.xl})
+	ctl.msgDispatcher = msg.NewDispatcher(&diagnosticControlReadWriter{ReadWriter: sessionCtx.Conn, xl: ctl.xl, ctl: ctl})
 	ctl.registerMsgHandlers()
 	ctl.msgTransporter = transport.NewMessageTransporter(ctl.msgDispatcher)
 
@@ -114,13 +132,12 @@ func NewControl(ctx context.Context, sessionCtx *SessionContext) (*Control, erro
 }
 
 func (ctl *Control) Run(proxyCfgs []v1.ProxyConfigurer, visitorCfgs []v1.VisitorConfigurer) {
-	go ctl.worker()
-
 	// start all proxies
 	ctl.pm.UpdateAll(proxyCfgs)
 
 	// start all visitors
 	ctl.vm.UpdateAll(visitorCfgs)
+	go ctl.worker()
 }
 
 func (ctl *Control) SetInWorkConnCallback(cb func(*v1.ProxyBaseConfig, net.Conn, *msg.StartWorkConn) bool) {
@@ -128,46 +145,112 @@ func (ctl *Control) SetInWorkConnCallback(cb func(*v1.ProxyBaseConfig, net.Conn,
 }
 
 func (ctl *Control) handleReqWorkConn(_ msg.Message) {
-	xl := ctl.xl
-	workConn, err := ctl.connectServer()
+	started := time.Now()
+	var trace *attemptTrace
+	if ctl.trace != nil {
+		t := *ctl.trace
+		t.work = workSequence.Add(1)
+		trace = &t
+	}
+	trace.emit("work_requested", "", nil, 0)
+	trace.emit("work_dial_started", "", nil, 0)
+	var workConn *msg.Conn
+	var err error
+	if connector, ok := ctl.sessionCtx.Connector.(*messageConnector); ok {
+		workConn, err = connector.connectWork(trace)
+	} else {
+		workConn, err = ctl.connectServer()
+	}
 	if err != nil {
-		xl.Warnf("start new connection to server error: %v", err)
+		if ctl.ctx.Err() == nil {
+			trace.emit("work_failed", failureStage(err, "dial"), err, time.Since(started))
+		}
 		return
 	}
-
-	m := &msg.NewWorkConn{
-		RunID: ctl.sessionCtx.RunID,
-	}
-	if err = ctl.sessionCtx.Auth.Setter.SetNewWorkConn(m); err != nil {
-		xl.Warnf("error during NewWorkConn authentication: %v", err)
+	tracked := &trackedWorkConn{Conn: workConn.Conn, trace: trace, started: started}
+	workConn.Conn = tracked
+	closeSocket := func() { _ = tracked.Conn.Close() }
+	tracked.stop = context.AfterFunc(ctl.ctx, closeSocket)
+	fail := func(stage string, err error) {
+		if ctl.ctx.Err() == nil {
+			trace.emit("work_failed", stage, err, time.Since(started))
+		}
 		workConn.Close()
+	}
+	if err = workConn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		fail("deadline", err)
+		return
+	}
+	if ctl.ctx.Err() != nil {
+		fail("dial", ctl.ctx.Err())
+		return
+	}
+	m := &msg.NewWorkConn{RunID: ctl.sessionCtx.RunID}
+	if err = ctl.sessionCtx.Auth.Setter.SetNewWorkConn(m); err != nil {
+		fail("auth", err)
 		return
 	}
 	if err = workConn.WriteMsg(m); err != nil {
-		xl.Warnf("work connection write to server error: %v", err)
-		workConn.Close()
+		fail("write", err)
 		return
 	}
-
+	// A pooled work socket may legitimately sit idle until the next request.
+	// Only its setup/write is timed. Session cancellation still interrupts Read.
+	if err = workConn.SetDeadline(time.Time{}); err != nil {
+		fail("deadline", err)
+		return
+	}
+	if ctl.ctx.Err() != nil {
+		fail("start", ctl.ctx.Err())
+		return
+	}
+	trace.emit("work_ready", "", nil, time.Since(started))
 	var startMsg msg.StartWorkConn
 	if err = workConn.ReadMsgInto(&startMsg); err != nil {
-		xl.Tracef("work connection closed before response StartWorkConn message: %v", err)
-		workConn.Close()
+		fail("start", err)
+		return
+	}
+	if ctl.ctx.Err() != nil {
+		fail("start", ctl.ctx.Err())
 		return
 	}
 	if startMsg.Error != "" {
 		if ctl.sessionCtx.ProtocolError != nil {
 			ctl.sessionCtx.ProtocolError("NewWorkConn", startMsg.Error)
 		}
-		xl.Errorf("StartWorkConn contains error: %s", startMsg.Error)
-		workConn.Close()
+		fail("rejected", nil)
 		return
 	}
-
+	// Until StartWorkConn this is a pool entry owned by the control.
+	// Once assigned, a separate TCP stream can outlive a control reconnect.
+	// Keep it bound to the access intent so stop and revocation still close it.
+	if ctl.workLifetime != nil {
+		if !tracked.stop() || ctl.ctx.Err() != nil {
+			workConn.Close()
+			return
+		}
+		tracked.stop = context.AfterFunc(ctl.workLifetime, closeSocket)
+		if ctl.workLifetime.Err() != nil {
+			workConn.Close()
+			return
+		}
+	}
+	trace.emit("work_established", "", nil, time.Since(started))
 	startMsg.ProxyName = naming.StripUserPrefix(ctl.sessionCtx.Common.User, startMsg.ProxyName)
-
-	// dispatch this work connection to related proxy
 	ctl.pm.HandleWorkConn(startMsg.ProxyName, workConn, &startMsg)
+}
+
+type trackedWorkConn struct {
+	net.Conn
+	trace   *attemptTrace
+	started time.Time
+	stop    func() bool
+	once    sync.Once
+}
+
+func (c *trackedWorkConn) Close() error {
+	c.once.Do(func() { c.stop(); c.trace.emit("work_closed", "", nil, time.Since(c.started)) })
+	return c.Conn.Close()
 }
 
 func (ctl *Control) handleNewProxyResp(m msg.Message) {
@@ -180,9 +263,21 @@ func (ctl *Control) handleNewProxyResp(m msg.Message) {
 	// Start a new proxy handler if no error got
 	proxyName := naming.StripUserPrefix(ctl.sessionCtx.Common.User, inMsg.ProxyName)
 	err := ctl.pm.StartProxy(proxyName, inMsg.RemoteAddr, inMsg.Error)
+	sent := ctl.registrationSent.Swap(nil)
+	elapsed := time.Since(ctl.started)
+	if sent != nil {
+		elapsed = time.Since(*sent)
+	}
 	if err != nil {
+		ctl.trace.emit("proxy_failed", "registration", err, elapsed)
 		xl.Warnf("[%s] start error: %v", proxyName, err)
 	} else {
+		now := time.Now()
+		if ctl.registeredAt.CompareAndSwap(nil, &now) {
+
+			ctl.trace.emit("proxy_registered", "registration", nil, elapsed)
+			ctl.markReady()
+		}
 		xl.Infof("[%s] start proxy success", proxyName)
 	}
 }
@@ -206,18 +301,68 @@ func (ctl *Control) handlePong(m msg.Message) {
 		if ctl.sessionCtx.ProtocolError != nil {
 			ctl.sessionCtx.ProtocolError("Ping", inMsg.Error)
 		}
+		ctl.trace.emit("heartbeat_rejected", "rejected", nil, 0)
 		xl.Errorf("pong message contains error: %s", inMsg.Error)
 		ctl.closeSession()
 		return
 	}
 	ctl.lastPong.Store(time.Now())
+	ctl.gotPong.Store(true)
+	ctl.trace.emit("heartbeat_pong_received", "", nil, 0)
+	ctl.markReady()
 	xl.Debugf("receive heartbeat from server")
 }
 
 // closeSession closes the control connection.
 func (ctl *Control) closeSession() {
-	ctl.sessionCtx.Conn.Close()
-	ctl.sessionCtx.Connector.Close()
+	ctl.closeOnce.Do(func() {
+		ctl.closedAt = time.Now()
+		side := "transport"
+		if ctl.closing.Swap(true) || ctl.ctx.Err() != nil {
+			side = "local"
+		}
+		if ctl.trace != nil && ctl.trace.observe != nil {
+			event := TunnelEvent{Event: "control_closed", Stage: side, Attempt: ctl.trace.id, Duration: time.Since(ctl.started)}
+			if ctl.gotPong.Load() {
+				age := time.Since(ctl.lastPong.Load().(time.Time))
+				event.PongAge = &age
+			}
+			event.ScheduledAge = ageSince(ctl.lastScheduled.Load())
+			event.WrittenAge = ageSince(ctl.lastWritten.Load())
+			ctl.trace.observe(event)
+		}
+		if ctl.cancel != nil {
+			ctl.cancel()
+		}
+		ctl.sessionCtx.Conn.Close()
+		if ctl.sessionCtx.Connector != nil {
+			ctl.sessionCtx.Connector.Close()
+		}
+	})
+}
+
+// Responses are serialized by the dispatcher. A registration alone
+// cannot establish that a bidirectional heartbeat has succeeded.
+func (ctl *Control) markReady() {
+	if ctl.ready || ctl.registeredAt.Load() == nil || !ctl.healthy() {
+		return
+	}
+	ctl.ready = true
+	if ctl.everRegistered != nil {
+		ctl.everRegistered.Store(true)
+	}
+	if ctl.trace != nil && !ctl.trace.outage.IsZero() {
+		ctl.trace.emit("recovery_completed", "", nil, time.Since(ctl.trace.outage))
+	}
+}
+
+func (ctl *Control) heartbeatExpired() bool {
+	t := ctl.sessionCtx.Common.Transport
+	return t.HeartbeatInterval > 0 && t.HeartbeatTimeout > 0 && time.Since(ctl.lastPong.Load().(time.Time)) >= time.Duration(t.HeartbeatTimeout)*time.Second
+}
+
+func (ctl *Control) healthy() bool {
+	return !ctl.closing.Load() && ctl.ctx.Err() == nil && !ctl.heartbeatExpired() && (ctl.gotPong.Load() || ctl.sessionCtx.Common.Transport.HeartbeatInterval <= 0)
 }
 
 func (ctl *Control) Close() error {
@@ -225,11 +370,17 @@ func (ctl *Control) Close() error {
 }
 
 func (ctl *Control) GracefulClose(d time.Duration) error {
+	ctl.closing.Store(true)
 	diagnostics.For("frpc").Record(diagnostics.Event{Event: "client_control_close_requested", Reason: "local_close"})
 	ctl.pm.Close()
 	ctl.vm.Close()
 
-	time.Sleep(d)
+	if d > 0 {
+		select {
+		case <-time.After(d):
+		case <-ctl.Done():
+		}
+	}
 
 	ctl.closeSession()
 	return nil
@@ -246,7 +397,7 @@ func (ctl *Control) connectServer() (*msg.Conn, error) {
 }
 
 func (ctl *Control) registerMsgHandlers() {
-	ctl.msgDispatcher.RegisterHandler(&msg.ReqWorkConn{}, msg.AsyncHandler(ctl.handleReqWorkConn))
+	ctl.msgDispatcher.RegisterHandler(&msg.ReqWorkConn{}, func(m msg.Message) { ctl.pending.Go(func() { ctl.handleReqWorkConn(m) }) })
 	ctl.msgDispatcher.RegisterHandler(&msg.NewProxyResp{}, ctl.handleNewProxyResp)
 	ctl.msgDispatcher.RegisterHandler(&msg.NatHoleResp{}, ctl.handleNatHoleResp)
 	ctl.msgDispatcher.RegisterHandler(&msg.Pong{}, ctl.handlePong)
@@ -259,13 +410,19 @@ func (ctl *Control) heartbeatWorker() {
 	if ctl.sessionCtx.Common.Transport.HeartbeatInterval > 0 {
 		// Send heartbeat to server.
 		sendHeartBeat := func() (bool, error) {
+			now := time.Now()
+			ctl.lastScheduled.Store(&now)
+			ctl.trace.emit("heartbeat_scheduled", "", nil, 0)
 			xl.Debugf("send heartbeat to server")
 			pingMsg := &msg.Ping{}
 			if err := ctl.sessionCtx.Auth.Setter.SetPing(pingMsg); err != nil {
+				ctl.trace.emit("heartbeat_auth_failed", "auth", err, 0)
 				xl.Warnf("error during ping authentication: %v, skip sending ping message", err)
 				return false, err
 			}
-			_ = ctl.msgDispatcher.Send(pingMsg)
+			if err := ctl.msgDispatcher.Send(pingMsg); err != nil {
+				return true, err
+			}
 			return false, nil
 		}
 
@@ -284,7 +441,18 @@ func (ctl *Control) heartbeatWorker() {
 	// Check heartbeat timeout.
 	if ctl.sessionCtx.Common.Transport.HeartbeatInterval > 0 && ctl.sessionCtx.Common.Transport.HeartbeatTimeout > 0 {
 		go wait.Until(func() {
-			if time.Since(ctl.lastPong.Load().(time.Time)) > time.Duration(ctl.sessionCtx.Common.Transport.HeartbeatTimeout)*time.Second {
+			if ctl.closing.Load() || ctl.ctx.Err() != nil {
+				return
+			}
+			if sent := ctl.registrationSent.Load(); sent != nil && time.Since(*sent) >= 10*time.Second && ctl.registrationSent.CompareAndSwap(sent, nil) {
+				ctl.closing.Store(true)
+				ctl.trace.emit("proxy_failed", "registration", context.DeadlineExceeded, time.Since(*sent))
+				ctl.closeSession()
+				return
+			}
+			if ctl.heartbeatExpired() {
+				ctl.closing.Store(true)
+				ctl.trace.emit("application_heartbeat_timeout", "", context.DeadlineExceeded, time.Since(ctl.lastPong.Load().(time.Time)))
 				xl.Warnf("heartbeat timeout")
 				ctl.closeSession()
 				return
@@ -295,8 +463,8 @@ func (ctl *Control) heartbeatWorker() {
 
 func (ctl *Control) worker() {
 	xl := ctl.xl
-	go ctl.heartbeatWorker()
-	go ctl.msgDispatcher.Run()
+	ctl.msgDispatcher.Run()
+	ctl.heartbeatWorker()
 
 	<-ctl.msgDispatcher.Done()
 	xl.Debugf("control message dispatcher exited")
@@ -304,6 +472,7 @@ func (ctl *Control) worker() {
 
 	ctl.pm.Close()
 	ctl.vm.Close()
+	ctl.pending.Wait()
 	close(ctl.doneCh)
 }
 

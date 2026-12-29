@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Prism-Shadow/penguin-remote-client/internal/remoteapi"
+	"github.com/fatedier/frp/client"
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/pkg/util/log"
 	goliblog "github.com/fatedier/golib/log"
@@ -22,18 +23,51 @@ const diagnosticQueueCapacity = 256
 var activeDiagnostics *diagnosticWriter
 
 func configureDiagnosticLogging() {
-	if os.Getenv(diagnosticsEnv) != "1" {
-		log.Logger = log.Logger.WithOptions(goliblog.WithOutput(io.Discard))
+	// Never parse arbitrary frpc output for desktop lifecycle events.
+	log.Logger = log.Logger.WithOptions(goliblog.WithOutput(io.Discard))
+	activeDiagnostics = newDiagnosticWriter(os.Stdout)
+	activeDiagnostics.verbose = os.Getenv(diagnosticsEnv) == "1"
+}
+
+func (r *Runner) observe(e client.TunnelEvent) {
+	if e.Event == "connect_attempt" || e.Event == "proxy_registered" {
+		r.cancelMu.Lock()
+		r.protocolStatus = ""
+		r.cancelMu.Unlock()
+	}
+	w := activeDiagnostics
+	if w == nil {
 		return
 	}
-	activeDiagnostics = newDiagnosticWriter(os.Stdout)
-	log.Logger = log.Logger.WithOptions(
-		goliblog.WithLevel(goliblog.TraceLevel),
-		goliblog.WithOutput(activeDiagnostics),
-	)
+	switch e.Event {
+	case "heartbeat_scheduled", "heartbeat_write_started", "heartbeat_write_completed", "heartbeat_pong_received", "work_ready", "work_requested", "work_dial_started", "work_established", "work_closed", "stage_completed":
+		if !w.verbose {
+			return
+		}
+	}
+	ms := e.Duration.Milliseconds()
+	event := diagnosticEvent{
+		Time: time.Now().UTC().Format(time.RFC3339Nano), Event: e.Event,
+		Attempt: e.Attempt, Work: e.Work, Connection: e.Connection, Retry: e.Retry,
+		Stage: e.Stage, Reason: e.Reason, DurationMs: &ms,
+		ScheduledAgeMs: e.ScheduledAge, WrittenAgeMs: e.WrittenAge,
+	}
+	if e.PongAge != nil {
+		age := e.PongAge.Milliseconds()
+		event.PongAgeMs = &age
+	}
+	w.emit(event)
 }
 
 type diagnosticEvent struct {
+	Connection               uint64 `json:"connection,omitempty"`
+	ScheduledAgeMs           *int64 `json:"pingScheduledAgeMs,omitempty"`
+	WrittenAgeMs             *int64 `json:"pingWrittenAgeMs,omitempty"`
+	Attempt                  uint64 `json:"attempt,omitempty"`
+	Work                     uint64 `json:"work,omitempty"`
+	Stage                    string `json:"stage,omitempty"`
+	Retry                    int    `json:"retry,omitempty"`
+	PongAgeMs                *int64 `json:"pongAgeMs,omitempty"`
 	Time                     string `json:"time"`
 	Component                string `json:"component,omitempty"`
 	Sequence                 uint64 `json:"sequence,omitempty"`
@@ -60,7 +94,7 @@ func reportProtocolDiagnostic(operation, reason string, retryable bool) {
 		return
 	}
 	switch operation {
-	case "NewProxy", "Ping", "NewWorkConn":
+	case "Login", "NewProxy", "Ping", "NewWorkConn":
 		activeDiagnostics.emit(diagnosticEvent{Time: time.Now().UTC().Format(time.RFC3339Nano), Event: "authorization_rejected", Operation: operation, Reason: reason, Retryable: &retryable})
 	}
 }
@@ -68,6 +102,7 @@ func reportProtocolDiagnostic(operation, reason string, retryable bool) {
 // Only fixed event names, fixed error classes and numeric durations leave this
 // writer. Raw frp/yamux logs can contain credentials and must never be forwarded.
 type diagnosticWriter struct {
+	verbose  bool
 	sequence atomic.Uint64
 	out      io.Writer
 	events   chan diagnosticEvent

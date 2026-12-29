@@ -54,7 +54,8 @@ type controlSessionDialer struct {
 func (d *controlSessionDialer) Dial(previousRunID string) (*SessionContext, error) {
 	connector := d.connectorCreator(d.ctx, d.common)
 	if err := connector.Open(); err != nil {
-		return nil, err
+		connector.Close()
+		return nil, &stageError{"open", err}
 	}
 
 	success := false
@@ -66,7 +67,7 @@ func (d *controlSessionDialer) Dial(previousRunID string) (*SessionContext, erro
 
 	conn, err := connector.Connect()
 	if err != nil {
-		return nil, err
+		return nil, &stageError{failureStage(err, "dial"), err}
 	}
 	defer func() {
 		if !success {
@@ -74,6 +75,15 @@ func (d *controlSessionDialer) Dial(previousRunID string) (*SessionContext, erro
 		}
 	}()
 
+	stop := context.AfterFunc(d.ctx, func() { conn.SetDeadline(time.Now()) })
+	defer stop()
+	if err = conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return nil, err
+	}
+	if d.ctx.Err() != nil {
+		return nil, d.ctx.Err()
+	}
+	started := time.Now()
 	loginMsg, err := d.buildLoginMsg(previousRunID)
 	if err != nil {
 		return nil, err
@@ -99,6 +109,13 @@ func (d *controlSessionDialer) Dial(previousRunID string) (*SessionContext, erro
 		}
 	}
 
+	if !stop() || d.ctx.Err() != nil {
+		return nil, d.ctx.Err()
+	}
+	if err = conn.SetDeadline(time.Time{}); err != nil {
+		return nil, err
+	}
+	traceFrom(d.ctx).emit("stage_completed", "login", nil, time.Since(started))
 	success = true
 	return &SessionContext{
 		Common:         d.common,
@@ -173,13 +190,8 @@ func (d *controlSessionDialer) exchangeLogin(conn net.Conn, loginMsg *msg.Login)
 		clientHelloPayload = clientHelloFrame.Payload
 	}
 	if err := rw.WriteMsg(loginMsg); err != nil {
-		return nil, err
+		return nil, &stageError{"login_write", err}
 	}
-
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	defer func() {
-		_ = conn.SetReadDeadline(time.Time{})
-	}()
 
 	var cryptoContext *wire.CryptoContext
 	var udpPacketCodec string
@@ -207,7 +219,7 @@ func (d *controlSessionDialer) exchangeLogin(conn net.Conn, loginMsg *msg.Login)
 
 	var loginRespMsg msg.LoginResp
 	if err := rw.ReadMsgInto(&loginRespMsg); err != nil {
-		return nil, err
+		return nil, &stageError{"login_read", err}
 	}
 	return &loginExchangeResult{
 		resp:           &loginRespMsg,

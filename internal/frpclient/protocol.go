@@ -66,5 +66,8 @@ func (r *Runner) ConnectionPhase() string {
 	if r.protocolStatus == "proxy_wait" {
 		return "proxy_wait"
 	}
+	if r.service != nil && r.service.EverRegistered() {
+		return "reconnecting"
+	}
 	return ""
 }

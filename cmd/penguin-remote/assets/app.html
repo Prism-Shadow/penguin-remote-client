@@ -1169,16 +1169,20 @@ function legacyFriendlyError(raw) {
 }
 
 function friendlyError(value) {const key=String(value||'').trim();return !key?'':translations[language][key]?t(key):legacyFriendlyError(key);}
+let lastStatusSequence = 0;
 async function refresh() {
+  const before = lastStatusSequence;
   try {
     const status = await api('/api/status');
     applyStatus(status);
   } catch (err) {
-    showError(err);
+    if (before === lastStatusSequence) showError(err);
   }
 }
 
 function applyStatus(status) {
+  if (!Number.isSafeInteger(status.statusSequence) || status.statusSequence <= lastStatusSequence) return;
+  lastStatusSequence = status.statusSequence;
   render(status);
 }
 
@@ -1410,7 +1414,8 @@ async function refreshSubscription(manual = false) {
     }
   };
   if (manual) return buttonAction('refreshSubscription', 'subscriptionLoadingToast', 'subscriptionFailedToast', update);
-  try { await update(); } catch (err) { showError(err); }
+  const before = lastStatusSequence;
+  try { await update(); } catch (err) { if (lastStatusSequence === before) showError(err); }
 }
 document.getElementById('refreshSubscription').onclick=()=>refreshSubscription(true);
 document.getElementById('retryCancellation').onclick=()=>buttonAction('retryCancellation', 'cleanupLoadingToast', 'cleanupFailedToast', async id => {
@@ -1418,10 +1423,14 @@ document.getElementById('retryCancellation').onclick=()=>buttonAction('retryCanc
   notify('cleanupLoadingToast', 'info', {}, id);
   await refresh();
 });
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshSubscription();});
+document.addEventListener('visibilitychange',()=>{
+  if (!document.hidden) { void refresh(); void refreshSubscription(); }
+});
+window.addEventListener('focus',()=>{ if (!document.hidden) void refresh(); });
 window.addEventListener('online',()=>{void api('/api/wake',{method:'POST'}).catch(()=>{});});
+void refresh();
 refreshSubscription();
-setInterval(()=>{if(!document.hidden)void refresh();},3000);
+setInterval(()=>{if(!document.hidden)void refresh();},1500);
 setInterval(()=>{if(!document.hidden)void refreshSubscription();},60000);
 </script>
 </body>

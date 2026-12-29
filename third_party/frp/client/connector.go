@@ -66,7 +66,19 @@ func newMessageConnector(connector Connector, wireProtocol string) *messageConne
 }
 
 func (c *messageConnector) Connect() (*msg.Conn, error) {
-	conn, err := c.connector.Connect()
+	return c.connect(c.connector)
+}
+
+// A separate TCP work dial needs its own trace, not a mutable label
+// on the shared control connector.
+func (c *messageConnector) connectWork(trace *attemptTrace) (*msg.Conn, error) {
+	if d, ok := c.connector.(*defaultConnectorImpl); ok && trace != nil && d.cfg.Transport.Protocol == "tcp" && !lo.FromPtr(d.cfg.Transport.TCPMux) {
+		return c.connect(NewConnector(context.WithValue(d.ctx, traceKey{}, trace), d.cfg))
+	}
+	return c.Connect()
+}
+func (c *messageConnector) connect(connector Connector) (*msg.Conn, error) {
+	conn, err := connector.Connect()
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +203,12 @@ func (c *defaultConnectorImpl) Connect() (net.Conn, error) {
 		diagnostics.For("frpc").Record(diagnostics.Event{Event: "transport_connect_failed", Reason: diagnostics.Reason(err)})
 		return nil, err
 	}
-	_, conn = diagnostics.WrapConn(c.ctx, conn, diagnostics.For("frpc"))
+	ctx, conn := diagnostics.WrapConn(c.ctx, conn, diagnostics.For("frpc"))
+	if id := diagnostics.ConnectionID(ctx); id != 0 {
+		if trace := traceFrom(c.ctx); trace != nil && trace.observe != nil {
+			trace.observe(TunnelEvent{Event: "transport_link", Attempt: trace.id, Work: trace.work, Connection: id})
+		}
+	}
 	return conn, nil
 }
 
@@ -227,6 +244,13 @@ func (c *defaultConnectorImpl) realConnect() (net.Conn, error) {
 	}
 	if c.cfg.Transport.ProxyAuthPassword != "" {
 		auth = &libnet.ProxyAuth{Username: "remote", Passwd: c.cfg.Transport.ProxyAuthPassword}
+	}
+	// The desktop uses separate TCP connections. golib runs CONNECT
+	// before user hooks and defers the TLS handshake to the first write.
+	if traceFrom(c.ctx) != nil && c.cfg.Transport.Protocol == "tcp" &&
+		!lo.FromPtr(c.cfg.Transport.TCPMux) && c.cfg.Transport.ConnectServerLocalIP == "" &&
+		(c.cfg.Transport.ProxyURL == "" || proxyType == "http" || proxyType == "https" || proxyType == "socks5") {
+		return c.dialTCP(tlsConfig, proxyType, addr, auth)
 	}
 	dialOptions := []libnet.DialOption{}
 	protocol := c.cfg.Transport.Protocol

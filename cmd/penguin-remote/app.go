@@ -33,7 +33,8 @@ var appPageHTML string
 var guideImages embed.FS
 
 type appServer struct {
-	mu sync.Mutex
+	statusSequence uint64
+	mu             sync.Mutex
 
 	baseURL      string
 	configPath   string
@@ -276,9 +277,17 @@ func (a *appServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	connectionStatus := "idle"
 	if a.tunnel != nil {
-		if a.tunnel.runtime.ProxyConnected() {
+		phase := ""
+		if runtime, ok := a.tunnel.runtime.(interface{ ConnectionPhase() string }); ok {
+			phase = runtime.ConnectionPhase()
+		} else if a.tunnel.runtime.ProxyConnected() {
+			phase = "connected"
+		}
+		if phase == "connected" {
 			a.tunnel.everConnected = true
 			connectionStatus = "connected"
+		} else if phase != "" {
+			connectionStatus = phase
 		} else if a.tunnel.everConnected {
 			connectionStatus = "reconnecting"
 		} else {
@@ -288,13 +297,6 @@ func (a *appServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		connectionStatus = a.runnerStatus
 	}
 
-	if a.tunnel != nil {
-		if runtime, ok := a.tunnel.runtime.(interface{ ConnectionPhase() string }); ok {
-			if phase := runtime.ConnectionPhase(); phase != "" {
-				connectionStatus = phase
-			}
-		}
-	}
 	cancelPending := a.cancelJournalBroken || a.cancelJournalDirty || a.cancelConfigDirty
 	if a.config != nil {
 		for _, task := range a.cancellations {
@@ -311,7 +313,9 @@ func (a *appServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	if cancelPending {
 		lastError = a.cancellationMessageLocked()
 	}
+	a.statusSequence++
 	writeJSON(w, map[string]any{
+		"statusSequence":     a.statusSequence,
 		"language":           a.language,
 		"theme":              a.theme,
 		"penguinGoUrl":       a.penguinGoURL,

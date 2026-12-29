@@ -1,8 +1,10 @@
 import fs from "node:fs/promises";
 
 export type NetworkDiagnostic = {
-  event: "bridge_route_selected" | "bridge_route_failed" | "bridge_connected" | "bridge_peer_end" | "bridge_closed" | "bridge_backpressure";
+  event: "bridge_resolve_failed" | "bridge_route_ready" | "bridge_resolved" | "bridge_route_selected" | "bridge_route_failed" | "bridge_connected" | "bridge_peer_end" | "bridge_closed" | "bridge_backpressure";
   connection: number;
+  attempt?: number;
+  work?: number;
   kind?: string;
   reason?: string;
   side?: "local" | "upstream";
@@ -22,11 +24,12 @@ export function networkReason(error: unknown): string {
     case "ENOTFOUND": case "EAI_AGAIN": return "dns_failed";
     case "ERR_TLS_CERT_ALTNAME_INVALID": case "CERT_HAS_EXPIRED": case "UNABLE_TO_VERIFY_LEAF_SIGNATURE": return "tls_failed";
   }
+  if (error instanceof Error && error.message === "local_closed") return "local_closed";
   if (error instanceof Error && error.message === "network_timeout") return "timeout";
   return "other";
 }
 
-const events = new Set(["bridge_route_selected", "bridge_route_failed", "bridge_connected", "bridge_peer_end", "bridge_closed", "bridge_backpressure"]);
+const events = new Set(["bridge_resolve_failed", "bridge_route_ready", "bridge_resolved", "bridge_route_selected", "bridge_route_failed", "bridge_connected", "bridge_peer_end", "bridge_closed", "bridge_backpressure"]);
 const reasons = new Set(["", "connection_reset", "connection_refused", "timeout", "broken_pipe", "dns_failed", "tls_failed", "other", "local_closed", "upstream_closed", "shutdown"]);
 
 export function networkDiagnosticSink(append: (line: string) => Promise<void>): NetworkObserver {
@@ -56,6 +59,7 @@ export function networkDiagnosticSink(append: (line: string) => Promise<void>): 
     const line = JSON.stringify({
       time: new Date().toISOString(), component: "desktop_network", event: event.event,
       connection: event.connection, reason: event.reason,
+      attempt: numeric(event.attempt), work: numeric(event.work),
       kind: ["DIRECT", "PROXY", "HTTP", "HTTPS", "SOCKS", "SOCKS5"].includes(event.kind ?? "") ? event.kind : undefined,
       side: event.side === "local" || event.side === "upstream" ? event.side : undefined,
       durationMs: numeric(event.durationMs), bytesFromLocal: numeric(event.bytesFromLocal), bytesFromUpstream: numeric(event.bytesFromUpstream),
@@ -66,13 +70,20 @@ export function networkDiagnosticSink(append: (line: string) => Promise<void>): 
   };
 }
 
-export function createNetworkDiagnostics(file: string): NetworkObserver {
-  return networkDiagnosticSink(async (line) => {
-    const size = await fs.stat(file).then(stat => stat.size, () => 0);
+export function createNetworkDiagnostics(file: string, verbose = false): NetworkObserver {
+  const sink = networkDiagnosticSink(async (line) => {
+    const size = await fs.stat(file).then(stat => stat.size, error => {
+      if (error.code !== "ENOENT") throw error;
+      return 0;
+    });
     if (size + Buffer.byteLength(line) > 2 * 1024 * 1024) {
       await fs.rm(file + ".1", { force: true });
       await fs.rename(file, file + ".1");
     }
     await fs.appendFile(file, line, "utf8");
   });
+  return event => {
+    if (verbose || event.event === "bridge_resolve_failed" || (event.work === 0 && event.event === "bridge_peer_end") || event.event === "bridge_route_failed" ||
+        (event.event === "bridge_closed" && !["shutdown","local_closed","upstream_closed"].includes(event.reason ?? ""))) sink(event);
+  };
 }
