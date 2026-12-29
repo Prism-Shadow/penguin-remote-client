@@ -110,16 +110,18 @@ internal class RemoteScreen(
         content.addView(privacyLink(), LinearLayout.LayoutParams(MATCH, WRAP))
     }
 
-    fun unavailable(title: Int, detail: Int, sessionConfirmed: Boolean, retry: () -> Unit, signOut: () -> Unit) {
+    fun unavailable(title: Int, detail: Int?, sessionConfirmed: Boolean, retry: () -> Unit, signOut: () -> Unit) {
         val content = connectionPanel(title, failed = true)
-        val message = label(detail).apply { gravity = Gravity.CENTER }
-        content.addView(message, marginTop(R.dimen.penguin_space_2))
+        if (detail != null) {
+            val message = label(detail).apply { gravity = Gravity.CENTER }
+            content.addView(message, marginTop(R.dimen.penguin_space_2))
+        }
         content.addView(connectionButton(R.string.retry, R.drawable.ic_retry, retry), marginTop(R.dimen.penguin_space_6))
         addAccountActions(content, sessionConfirmed, signOut)
     }
 
-    fun progress(messageId: Int = R.string.connecting, cancel: (() -> Unit)? = null) {
-        if (cancel != null) showLoginHeader(cancel) else bar.visibility = View.GONE
+    fun progress(messageId: Int = R.string.connecting, headerTitle: Int = R.string.sign_in, cancel: (() -> Unit)? = null) {
+        if (cancel != null) showProgressHeader(headerTitle, cancel) else bar.visibility = View.GONE
         webView.visibility = View.INVISIBLE
         overlay.visibility = View.VISIBLE
         overlay.removeAllViews()
@@ -136,7 +138,7 @@ internal class RemoteScreen(
     }
 
     fun showLogin(cancel: () -> Unit) {
-        showLoginHeader(cancel)
+        showProgressHeader(R.string.sign_in, cancel)
         showPage()
     }
 
@@ -254,7 +256,7 @@ internal class RemoteScreen(
         openBrowser(Uri.parse("https://go.penguin.ooo/privacy/remote"))
     }
 
-    private fun showLoginHeader(cancel: () -> Unit) {
+    private fun showProgressHeader(titleId: Int, cancel: () -> Unit) {
         bar.visibility = View.VISIBLE
         bar.removeAllViews()
         val horizontalPadding = dimension(R.dimen.penguin_space_2)
@@ -263,7 +265,7 @@ internal class RemoteScreen(
         }
         val cancelTextWidth = ceil(Layout.getDesiredWidth(cancelButton.text, cancelButton.paint)).toInt()
         val sideWidth = maxOf(dp(72), cancelTextWidth + 2 * horizontalPadding)
-        val title = label(R.string.sign_in, color = R.color.penguin_foreground).apply {
+        val title = label(titleId, color = R.color.penguin_foreground).apply {
             typeface = mediumTypeface
             gravity = Gravity.CENTER
         }

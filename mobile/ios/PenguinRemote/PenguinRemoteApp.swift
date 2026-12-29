@@ -45,8 +45,13 @@ private struct RemoteHome: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if showsLoginHeader {
-                loginHeader
+            switch browser.screen {
+            case .loginProgress, .webLogin:
+                progressHeader("sign_in", cancel: browser.cancelSignIn)
+            case .connectingHarness:
+                progressHeader("app_name", cancel: browser.cancelHarnessConnection)
+            default:
+                EmptyView()
             }
             ZStack {
                 HarnessWebView(webView: browser.webView, selectionTint: browser.selectionTint)
@@ -110,20 +115,13 @@ private struct RemoteHome: View {
         return []
     }
 
-    private var showsLoginHeader: Bool {
-        switch browser.screen {
-        case .loginProgress, .webLogin: true
-        default: false
-        }
-    }
-
-    private var loginHeader: some View {
+    private func progressHeader(_ title: LocalizedStringKey, cancel: @escaping () -> Void) -> some View {
         HStack(spacing: 0) {
-            Button("cancel", action: browser.cancelSignIn)
+            Button("cancel", action: cancel)
                 .buttonStyle(.plain)
                 .frame(minWidth: 72, maxWidth: 72, minHeight: 48)
                 .foregroundStyle(colors.muted)
-            Text("sign_in")
+            Text(title)
                 .fontWeight(.medium)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
@@ -138,7 +136,7 @@ private struct RemoteHome: View {
     @ViewBuilder
     private var overlay: some View {
         switch browser.screen {
-        case .loading:
+        case .loading, .connectingHarness:
             progress("connecting")
         case .loginProgress(let message):
             progress(message)
@@ -226,6 +224,10 @@ private struct RemoteHome: View {
             .lineSpacing(fontSize * 0.2)
     }
 
+    private enum FooterLabelCenter: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat { context[VerticalAlignment.center] }
+    }
+
     private var privacyLink: some View {
         browserLink("privacy_policy", url: URL(string: "https://go.penguin.ooo/privacy/remote")!, color: colors.muted)
     }
@@ -242,9 +244,13 @@ private struct RemoteHome: View {
                 .font(.system(size: bodySize * 14 / 15, weight: .medium))
                 .foregroundStyle(color)
                 .multilineTextAlignment(.center)
+                .alignmentGuide(VerticalAlignment(FooterLabelCenter.self)) { $0[VerticalAlignment.center] }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .frame(maxWidth: .infinity, minHeight: 48)
+                // Keep the original 18 pt of total padding and let large labels grow upward.
+                .frame(minHeight: 17)
+                .padding(.top, 16)
+                .padding(.bottom, 2)
+                .frame(maxWidth: .infinity, minHeight: 48, alignment: .bottom)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -304,7 +310,8 @@ private struct RemoteHome: View {
                         .buttonStyle(FrostButtonStyle(variant: .ghost, colors: colors, fontSize: bodySize))
                 }
                 .padding(.top, 27)
-                Spacer(minLength: 27)
+                // Keep the former 9 pt gap above the divider even when the spacers collapse.
+                Spacer(minLength: 36)
                 connectionFooter
             }
         }
@@ -314,7 +321,7 @@ private struct RemoteHome: View {
         VStack(spacing: 0) {
             Rectangle().fill(colors.line).frame(height: 1)
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 9) {
+                HStack(alignment: VerticalAlignment(FooterLabelCenter.self), spacing: 9) {
                     privacyLink
                     if browser.sessionConfirmed {
                         Rectangle().fill(colors.line).frame(width: 1, height: 13)
@@ -327,7 +334,6 @@ private struct RemoteHome: View {
                     if browser.sessionConfirmed { deleteAccountLink }
                 }
             }
-            .padding(.top, 9)
         }
     }
 }

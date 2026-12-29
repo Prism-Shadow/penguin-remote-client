@@ -17,6 +17,7 @@
 "finishing_login" = "Finishing sign-in…";
 "retrying_login" = "Retrying sign-in…";
 "connecting" = "Connecting…";
+"connection_cancelled" = "Connection cancelled";
 "login_failed" = "Sign-in was not completed. Try again.";
 "login_timeout" = "The sign-in page took too long to load. Try again.";
 "unsupported_login_title" = "This sign-in method is unavailable in the app";

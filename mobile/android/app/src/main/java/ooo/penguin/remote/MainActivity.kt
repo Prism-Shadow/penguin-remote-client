@@ -90,6 +90,8 @@ class MainActivity : Activity() {
     private var pendingLoginMessage: Int? = null
     private var loginRetry: Runnable? = null
     private var didRetryLogin = false
+    private var harnessRetry: Runnable? = null
+    private var didRetryHarness = false
     private var deviceProbe: String? = null
     private var popup: WebView? = null
     private val popupTimeout = Runnable { closePopup() }
@@ -451,6 +453,15 @@ class MainActivity : Activity() {
                     override fun run() {
                         if (pendingMainHttpError !== this || view !== webView || mainPage != page) return
                         clearMainHttpError()
+                        // The same origin also handles ?remote_code=... during gateway sign-in.
+                        val tunnel = (destination as? Destination.Harness)?.target
+                        if (tunnel != null && !harnessOpened && page.query == null &&
+                            RemoteWebFlow.sameOrigin(page, tunnel)) {
+                            if (retryable && request.method == "GET" && status in setOf(502, 503, 504) &&
+                                retryHarnessOnce(tunnel, page)) return
+                            if (!fallBackFromMissingPage(page, status)) showConnectionFailure()
+                            return
+                        }
                         if (retryable && retryLoginOnce()) return
                         if (!fallBackFromMissingPage(page, status)) showNavigationFailure()
                     }
@@ -730,7 +741,11 @@ class MainActivity : Activity() {
         }
         stop()
         destination = target
-        mainPage = Uri.parse(url)
+        // Chromium adds "/" to a bare origin, sometimes before onPageStarted.
+        mainPage = Uri.parse(url).let { page ->
+            if (target is Destination.Harness && page.path.isNullOrEmpty()) page.buildUpon().path("/").build()
+            else page
+        }
         if (target is Destination.Harness) registerConnectionBridge(target)
         if (target == Destination.SignIn) {
             waitForPage(if (didRetryLogin) R.string.retrying_login else R.string.opening_login)
@@ -844,8 +859,11 @@ class MainActivity : Activity() {
         showingConnectionOptions = false
         updateSystemBack()
         pendingLoginMessage = loginMessage
-        if (loginMessage != null) screen.progress(loginMessage) { showSignIn() }
-        else screen.progress()
+        when {
+            loginMessage != null -> screen.progress(loginMessage) { showSignIn() }
+            isConnectingHarness() -> showHarnessProgress()
+            else -> screen.progress()
+        }
         timeout = Runnable {
             if (consumeMainHttpError()) return@Runnable
             if (loginMessage != null) {
@@ -886,6 +904,8 @@ class MainActivity : Activity() {
     }
 
     private fun resetNavigation() {
+        harnessRetry?.let(handler::removeCallbacks)
+        harnessRetry = null
         loginRetry?.let(handler::removeCallbacks)
         loginRetry = null
         pendingLanguageSync = null
@@ -930,11 +950,13 @@ class MainActivity : Activity() {
             }
             is Destination.Harness -> when {
                 RemoteWebFlow.sameOrigin(url, target.target) -> {
-                    if (gatewaySigningIn) waitForPage(R.string.connecting)
+                    if (gatewaySigningIn && !harnessOpened && url.query == null) {
+                        gatewaySigningIn = false
+                        waitForPage()
+                    } else if (gatewaySigningIn) waitForPage(R.string.connecting)
                 }
                 RemoteWebFlow.isGatewayLogin(url, target.target) -> {
                     if (!gatewaySigningIn) {
-                        sessionConfirmed = false
                         gatewaySigningIn = true
                         waitForPage(R.string.connecting)
                     }
@@ -958,6 +980,7 @@ class MainActivity : Activity() {
 
     private fun finishMainNavigation(url: Uri) {
         if (isLogin() && !RemoteWebFlow.isGo(url) && RemoteWebFlow.isTrustedLoginPage(url)) {
+            sessionConfirmed = false
             clearTimeout()
             screen.showLogin { showSignIn() }
             return
@@ -1018,6 +1041,7 @@ class MainActivity : Activity() {
                         remotePushTarget = null
                     }
                     rememberSession(true)
+                    didRetryHarness = false
                     if (tunnel == null) showUnavailable(R.string.no_tunnel, R.string.no_tunnel_detail)
                     else openHarness(tunnel)
                 }
@@ -1041,6 +1065,33 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun retryHarnessOnce(tunnel: Uri, failed: Uri): Boolean {
+        // Only retry the clean initial page, never a code exchange or a redirect URL.
+        val page = resumePage ?: tunnel
+        if (didRetryHarness || page.query != null || failed.query != null ||
+            !RemoteWebFlow.sameOrigin(page, tunnel) ||
+            page.encodedPath.orEmpty().ifEmpty { "/" } != failed.encodedPath.orEmpty().ifEmpty { "/" }) return false
+        didRetryHarness = true
+        stop()
+        harnessRetry = Runnable {
+            harnessRetry = null
+            open(page.toString(), Destination.Harness(tunnel))
+        }.also { handler.postDelayed(it, 1500L) }
+        updateSystemBack()
+        showHarnessProgress()
+        return true
+    }
+
+    private fun isConnectingHarness() = harnessRetry != null ||
+        (destination is Destination.Harness && !gatewaySigningIn && !harnessOpened)
+
+    private fun showHarnessProgress() =
+        screen.progress(headerTitle = R.string.app_name, cancel = ::cancelHarnessConnection)
+
+    private fun cancelHarnessConnection() {
+        if (isConnectingHarness()) showUnavailable(R.string.connection_cancelled, null)
+    }
+
     private fun openHarness(tunnel: Uri) {
         resumePage = resumePage?.takeIf { RemoteWebFlow.sameOrigin(it, tunnel) }
         val page = resumePage ?: tunnel
@@ -1062,7 +1113,7 @@ class MainActivity : Activity() {
     private fun showConnectionFailure() =
         showUnavailable(R.string.connection_failed, R.string.connection_failed_detail)
 
-    private fun showUnavailable(title: Int, detail: Int) {
+    private fun showUnavailable(title: Int, detail: Int?) {
         unload()
         screen.unavailable(title, detail, sessionConfirmed, ::connect, ::signOut)
     }
@@ -1123,7 +1174,8 @@ class MainActivity : Activity() {
         if (canHandleBack()) handleBack() else super.onBackPressed()
     }
 
-    private fun canHandleBack() = isLogin() || loginRetry != null || (harnessOpened && !showingConnectionOptions)
+    private fun canHandleBack() = isLogin() || loginRetry != null || isConnectingHarness() ||
+        (harnessOpened && !showingConnectionOptions)
 
     private fun updateSystemBack() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -1140,6 +1192,10 @@ class MainActivity : Activity() {
     }
 
     private fun handleBack() {
+        if (isConnectingHarness()) {
+            cancelHarnessConnection()
+            return
+        }
         if (isLogin() || loginRetry != null) {
             showSignIn()
             return
