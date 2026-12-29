@@ -144,19 +144,21 @@ jobs:
           apk="$RUNNER_TEMP/android-apk/app-release-unsigned.apk"
           printf '%s  %s\n' "$APK_SHA256" "$apk" | sha256sum --check --strict
 
-      - name: Publish or reuse the Android Release and verify android-latest/latest.json
+      - name: Publish or reuse the Android Release
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [[ -n "$MIRROR_TAG" ]]; then
-            node scripts/android-release.mjs sync "$MIRROR_TAG"
+            node scripts/android-release.mjs reuse "$MIRROR_TAG"
           else
             node scripts/android-release.mjs publish "$RUNNER_TEMP/android-apk"
           fi
 
   upload-oss:
     needs: [build, publish]
+    outputs:
+      updated: ${{ steps.mirror.outputs.updated }}
     if: >-
       !cancelled() && inputs.publish_android_release && github.ref == 'refs/heads/main' &&
       needs.publish.result == 'success'
@@ -201,10 +203,37 @@ jobs:
           role-session-expiration: 3600
           audience: github-actions
 
-      - name: Verify the OSS archive, public GitHub APK and Android latest JSON
+      - name: Verify the OSS archive and both public APKs before updating Android latest JSON
+        id: mirror
         env:
           GH_TOKEN: ${{ github.token }}
           OSS_ACCESS_KEY_ID: ${{ steps.aliyun.outputs['aliyun-access-key-id'] }}
           OSS_ACCESS_KEY_SECRET: ${{ steps.aliyun.outputs['aliyun-access-key-secret'] }}
           OSS_SESSION_TOKEN: ${{ steps.aliyun.outputs['aliyun-security-token'] }}
         run: node scripts/android-oss.mjs mirror "$RELEASE_TAG"
+
+  index:
+    needs: [publish, upload-oss]
+    if: >-
+      !cancelled() && inputs.publish_android_release && github.ref == 'refs/heads/main' &&
+      needs.upload-oss.result == 'success' && needs.upload-oss.outputs.updated == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: penguin-remote-client-android-latest
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    environment: oss-production
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Verify public OSS latest.json and update android-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+        run: node scripts/android-oss.mjs index "$RELEASE_TAG"

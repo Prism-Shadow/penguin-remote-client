@@ -446,15 +446,15 @@ GitHub assets include `penguin-remote-android-<versionName>.apk`,
 `release-manifest.json` and `SHA256SUMS.txt`. The release manifest is also the
 source of both latest pointers. It records `schemaVersion`,
 `tag`, `versionName`, `versionCode`, `sourceCommit`, `apkFile`, `apkUrl`, `size`
-(bytes) and `sha256`. GitHub serves the public APK. OSS stores a recovery copy and serves
-the latest Android metadata. Both manifests use the same GitHub Release
-`browser_download_url` for `apkUrl`. The publisher checks the repository, exact
+(bytes) and `sha256`. New Android manifests use schema 2. The primary URL is
+`https://download.qying.site/releases/android/<tag>/<apkFile>`. The backup
+`githubApkUrl` is the exact GitHub Release asset's `browser_download_url`.
+Both locations serve the same APK. The publisher checks the repository, exact
 tag and APK filename before using the URL in queries and the workflow summary.
 The APK is unsigned. The original `android-v0.1.0` asset retains its
 `-unsigned.apk` suffix so that its published URL and checksum file remain valid.
-If GitHub downloads are unavailable, OSS
-can still report the latest mirrored version, but cannot serve as an independent
-APK download fallback.
+The immutable schema 1 manifests for 0.1.0 and 0.1.1 keep their original GitHub
+`apkUrl` on lookup and recovery. Mirroring an old tag never rewrites its links.
 
 The tag, source SHA and existing bytes must match on retry. An interrupted draft
 can accept missing assets. After a failed upload, the publisher rechecks the
@@ -470,7 +470,7 @@ need a GitHub login or a walk through Releases.
 
 ```powershell
 $release = Invoke-RestMethod -ErrorAction Stop "https://raw.githubusercontent.com/Prism-Shadow/penguin-remote-client/android-latest/latest.json"
-$release | Select-Object versionName, versionCode, sourceCommit, apkUrl, size, sha256
+$release | Select-Object versionName, versionCode, sourceCommit, apkUrl, githubApkUrl, size, sha256
 ```
 
 From the repository root, `node scripts/android-release.mjs latest` reads and
@@ -481,16 +481,16 @@ and an authenticated GitHub CLI. A missing or malformed pointer fails the query.
 $json = node scripts/android-release.mjs latest
 if ($LASTEXITCODE -ne 0) { throw "GitHub Android discovery failed" }
 $release = $json | ConvertFrom-Json
-$release | Select-Object versionName, versionCode, sourceCommit, apkUrl, size, sha256
+$release | Select-Object versionName, versionCode, sourceCommit, apkUrl, githubApkUrl, size, sha256
 ```
 
 To query the most recently verified mirror independently of the GitHub API,
-read the Android pointer anonymously from the regional OSS bucket. It may lag
-behind GitHub while mirroring is pending or a verification fails.
+read the Android pointer anonymously via the custom domain. OSS may be ahead of
+GitHub until the final branch update completes.
 
 ```powershell
-$release = Invoke-RestMethod "https://penguin-remote-client-releases.oss-cn-beijing.aliyuncs.com/releases/android/latest.json" -Headers @{ 'Cache-Control' = 'no-cache' }
-$release | Select-Object versionName, versionCode, sourceCommit, apkUrl, size, sha256
+$release = Invoke-RestMethod "https://download.qying.site/releases/android/latest.json" -Headers @{ 'Cache-Control' = 'no-cache' }
+$release | Select-Object versionName, versionCode, sourceCommit, apkUrl, githubApkUrl, size, sha256
 ```
 
 After either query, download the APK and verify its size and digest in PowerShell.
@@ -505,18 +505,18 @@ if ((Get-Item -LiteralPath $release.apkFile).Length -ne $release.size -or
 
 ### Android production configuration and recovery
 
-- Allow anonymous GET on `releases/android/latest.json` and honor its
-  `no-cache,must-revalidate` policy. The verification URL uses
-  `https://<bucket>.oss-<region>.aliyuncs.com` independently of the upload
-  endpoint and desktop `OSS_PUBLIC_BASE_URL`. OSS can return
-  `400 ApkDownloadForbidden` for public APK requests. Use the GitHub link
-  in the JSON for downloads.
+- Bind `download.qying.site` to the Client bucket and maintain a valid HTTPS
+  certificate. Allow anonymous GET for `releases/android/latest.json` and Android
+  APKs, without redirects or transformations. Honor the pointer's revalidation
+  policy. If the primary download fails, clients can retry `githubApkUrl` with
+  the same size and SHA-256 checks. Keep desktop `OSS_PUBLIC_BASE_URL`, desktop
+  feeds and root `latest.json` on the original origin.
 - Reuse `OSS_BUCKET`, `OSS_REGION`, `OSS_ENDPOINT`, `ALIYUN_OIDC_PROVIDER_ARN`
   and `ALIYUN_ROLE_ARN` from the production environment above. Allow reviewed
   main deployments and the existing GitHub OIDC subject. Only the mirror job
-  requests `id-token: write`. Only the publish job requests `contents: write`.
-  Allow its repository token to create `android-v*` tags, manage Releases,
-  and create and fast-forward the `android-latest` branch.
+  requests `id-token: write`. The publish and index jobs request `contents: write`.
+  Allow the publisher to manage Android tags and Releases and the index job to
+  create and fast-forward the `android-latest` branch.
   Configuration validation runs before tag creation.
 - The documented production GetObject/PutObject grant on `releases/*` covers
   both archives and the Android pointer, including replacing that pointer.
@@ -530,9 +530,10 @@ During publication the script checks all Android Releases for duplicate version
 codes and requires a higher code for a new release. It streams Android records
 from `gh api --paginate` and checks tag targets via GraphQL in batches of up to
 50. Each scan rechecks the refs. A partial response, missing tag or mismatched
-commit stops publication. Once published, the verified
-Release manifest becomes `latest.json` at the root of the `android-latest`
-branch. The first publication creates a root commit
+commit stops publication. After the OSS mirror verifies and updates its pointer,
+the index job fetches the public JSON and checks it byte for byte against the
+highest verified Release manifest before writing the same bytes to `latest.json`
+on the `android-latest` branch. The first publication creates a root commit
 containing the file. Later runs update the branch without force and read back
 the result. Same-version retries with identical bytes do not add a commit.
 The desktop workflows are scoped to main and desktop tags for push events.
@@ -540,16 +541,16 @@ The desktop workflows are scoped to main and desktop tags for push events.
 The mirror downloads the published GitHub assets, verifies their checksums and
 creates immutable objects below `releases/android/<tag>/` for the APK and
 `release-manifest.json`. The job reads back the archived objects with temporary OIDC
-credentials through ossutil and compares byte counts and SHA-256. It also checks
-the public GitHub APK using an anonymous GET that follows Release redirects and
-verifies the same size and SHA-256. Both checks must pass before the job updates
-`releases/android/latest.json` with the same bytes as GitHub's current Android
-pointer. It then checks the pointer via authenticated OSS
-readback and an anonymous HTTPS GET. A stale or corrupt response fails the job.
-Separate job concurrency groups serialize GitHub publications and Android OSS writes.
-Keep GitHub pointer writers in the publish group and OSS pointer writers in
-the mirror group. A historical mirror may
-complete its archive but skips the pointer when GitHub or OSS has a higher code.
+credentials through ossutil and compares byte counts and SHA-256. Anonymous GETs
+verify the APK via the custom HTTPS domain and GitHub. Only GitHub downloads may
+redirect. A TLS, size or hash error on either download blocks both latest updates.
+The mirror reads back the OSS pointer through ossutil and anonymous HTTPS before
+the GitHub index job can run. A failed pointer readback or GitHub index operation
+may leave OSS ahead. Retry the current tag to complete synchronization.
+
+Use separate concurrency groups for GitHub Releases, Android OSS and the Android
+GitHub branch. A historical mirror can fill its archive but skips pointer writes
+when a higher release exists.
 Before reporting a successful skip, the mirror reads both GitHub and OSS pointers.
 It checks each distinct retained version against its Release by tag, including
 the source SHA, manifest and APK metadata. The OSS pointer must match the
@@ -561,11 +562,12 @@ and leaves the pointers in place for investigation.
 If the Release succeeds but a latest pointer or the OSS mirror fails, dispatch the same workflow on main with
 `publish_android_release=true` and `mirror_android_tag=android-v0.1.0` (substitute
 the original tag). This skips Gradle and Release writes. The publish job verifies
-the existing Release and repairs the GitHub pointer using the highest verified
-`versionCode`, even for a historical retry. Only the requested tag is archived
-on OSS. If OSS also needs the current version, retry that tag. Recovery works after the Actions
-artifact expires. Matching objects are reused, missing objects are created, and a
-different existing archive or conflicting equal-code pointer blocks the retry.
+the existing Release. The mirror verifies the requested tag and the index job
+repairs the GitHub pointer only after OSS verifies the latest release. For a
+historical backfill, retry the current tag separately to repair latest pointers.
+Recovery works after the Actions artifact expires. Matching objects are reused,
+missing objects are created, and a different existing archive or conflicting
+equal-code pointer blocks the retry.
 Use this path for historical backfill and superseded pending jobs too. Supplying
 a mirror tag on another ref or without enabling publication fails the workflow
 with an input error.

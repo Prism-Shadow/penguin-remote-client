@@ -40,6 +40,11 @@ export function buildVersion(metadata) {
   return { versionName: output.versionName, versionCode: output.versionCode };
 }
 
+export const androidOrigin = "https://download.qying.site";
+export const androidPrefix = "releases/android";
+export const androidLatestUrl = `${androidOrigin}/${androidPrefix}/latest.json`;
+const downloadUrl = (tag, file) => `${androidOrigin}/${androidPrefix}/${tag}/${file}`;
+
 const apkName = versionName => `penguin-remote-android-${versionName}.apk`;
 const legacyApk = "penguin-remote-android-0.1.0-unsigned.apk";
 
@@ -47,8 +52,9 @@ export function manifestFor(repository, { versionName, versionCode }, sourceComm
   validateVersion({ versionName, versionCode });
   const tag = androidTag(versionName);
   const apkFile = apkName(versionName);
-  return { schemaVersion: 1, tag, versionName, versionCode, sourceCommit, apkFile,
-    apkUrl: `https://github.com/${repository}/releases/download/${tag}/${apkFile}`,
+  return { schemaVersion: 2, tag, versionName, versionCode, sourceCommit, apkFile,
+    apkUrl: downloadUrl(tag, apkFile),
+    githubApkUrl: `https://github.com/${repository}/releases/download/${tag}/${apkFile}`,
     size: apk.length, sha256: sha256(apk) };
 }
 
@@ -58,9 +64,13 @@ export function validateManifest(m, tag, repository) {
   // The first public release has immutable download links and checksums.
   const legacy = m.versionName === "0.1.0" && m.apkFile === legacyApk;
   const file = legacy ? legacyApk : apkName(m.versionName);
-  if (m.schemaVersion !== 1 || m.tag !== tag || androidTag(m.versionName) !== tag ||
+  const githubUrl = `${base}/${tag}/${file}`;
+  // Old releases are immutable. New releases pin both origins and the entire object path.
+  const validLinks = (m.schemaVersion === 1 && m.apkUrl === githubUrl && !Object.hasOwn(m, "githubApkUrl")) ||
+    (m.schemaVersion === 2 && !legacy && m.apkUrl === downloadUrl(tag, file) && m.githubApkUrl === githubUrl);
+  if (!validLinks || m.tag !== tag || androidTag(m.versionName) !== tag ||
       typeof m.sourceCommit !== "string" || !/^[a-f0-9]{40}$/.test(m.sourceCommit) ||
-      m.apkFile !== file || m.apkUrl !== `${base}/${tag}/${file}` ||
+      m.apkFile !== file ||
       !Number.isSafeInteger(m.size) || m.size <= 0 ||
       typeof m.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(m.sha256)) {
     throw new Error("Invalid Android manifest: " + tag);
@@ -87,9 +97,9 @@ function releaseManifest(gh, release) {
   const apk = release.assets.find(item => item.name === m.apkFile);
   if (release.target_commitish !== m.sourceCommit ||
       apk?.state !== "uploaded" || apk.size !== m.size || apk.digest !== "sha256:" + m.sha256 ||
-      apk.browser_download_url !== m.apkUrl) throw new Error("Android tag or APK mismatch: " + tag);
+      apk.browser_download_url !== (m.githubApkUrl ?? m.apkUrl)) throw new Error("Android tag or APK mismatch: " + tag);
   verifyAsset(release, checksumFile, sums(m));
-  return { ...m, apkUrl: apk.browser_download_url };
+  return m;
 }
 
 export function readRelease(gh, release) {
@@ -298,7 +308,7 @@ function resumeDraft(gh, existing, files, tag, sourceCommit) {
   return uploaded;
 }
 
-async function publishRelease(gh, directory, sourceCommit) {
+export async function publishAndroid(gh, directory, sourceCommit) {
   const apk = fs.readFileSync(path.join(directory, "app-release-unsigned.apk"));
   const metadata = JSON.parse(fs.readFileSync(path.join(directory, "output-metadata.json"), "utf8"));
   const m = manifestFor(gh.repository, buildVersion(metadata), sourceCommit, apk);
@@ -315,8 +325,12 @@ async function publishRelease(gh, directory, sourceCommit) {
   if (existing && !existing.draft) {
     const published = readRelease(gh, existing);
     verifyAsset(existing, published.apkFile, apk);
-    // Preserve the verified original filename and URL on an identical retry.
-    const expected = { ...m, apkFile: published.apkFile, apkUrl: published.apkUrl };
+    // Preserve the original v1 bytes on an identical retry, including the legacy APK filename.
+    const expected = { ...m };
+    if (published.schemaVersion === 1) {
+      delete expected.githubApkUrl;
+      Object.assign(expected, { schemaVersion: 1, apkFile: published.apkFile, apkUrl: published.apkUrl });
+    }
     verifyAsset(existing, manifestFile, jsonBytes(expected));
     return published;
   }
@@ -361,8 +375,8 @@ export function verifyPublishedPointer(gh, manifest) {
   }
 }
 
-// Called under the GitHub publication lock, including mirror-only recovery runs.
-export async function syncAndroidLatest(gh, tag) {
+// Called by the index job after an eligible OSS mirror, including mirror-only retries.
+export async function syncAndroidLatest(gh, tag, readOssPointer) {
   const manifest = readRelease(gh, gh.release(validateTag(tag)));
   if (manifest.tag !== tag) throw new Error("Unexpected GitHub release for " + tag);
   const latest = await highestPublished(gh);
@@ -385,14 +399,11 @@ export async function syncAndroidLatest(gh, tag) {
       return manifest;
     }
   }
+  // Only advertise a release after its anonymous OSS readback matches the verified Release.
+  if (!bytes.equals(await readOssPointer(androidLatestUrl))) throw new Error("OSS latest does not match GitHub release");
   gh.writePointer(parent, bytes, latest.tag);
   if (!bytes.equals(jsonBytes(latestAndroid(gh)))) throw new Error("GitHub Android latest.json readback mismatch");
   return manifest;
-}
-
-export async function publishAndroid(gh, directory, sourceCommit) {
-  const manifest = await publishRelease(gh, directory, sourceCommit);
-  return syncAndroidLatest(gh, manifest.tag);
 }
 
 if (import.meta.main) {
@@ -400,11 +411,12 @@ if (import.meta.main) {
   if (mode === "latest") {
     const latest = latestAndroid(androidGithub(argument || "Prism-Shadow/penguin-remote-client"));
     console.log(JSON.stringify(latest, null, 2));
-  } else if (["publish", "sync"].includes(mode) && process.env.GITHUB_REF === "refs/heads/main") {
+  } else if (["publish", "reuse"].includes(mode) && process.env.GITHUB_REF === "refs/heads/main") {
     const gh = androidGithub();
-    const manifest = mode === "sync" ? await syncAndroidLatest(gh, argument)
+    const manifest = mode === "reuse" ? readRelease(gh, gh.release(validateTag(argument)))
       : await publishAndroid(gh, argument, process.env.GITHUB_SHA);
+    if (mode === "reuse" && manifest.tag !== argument) throw new Error("Unexpected Android release tag");
     fs.appendFileSync(process.env.GITHUB_OUTPUT, "tag=" + manifest.tag + "\n");
     console.log(manifest);
-  } else throw new Error("Expected latest [owner/repo], publish <directory> or sync <tag> on main");
+  } else throw new Error("Expected latest [owner/repo], publish <directory> or reuse <tag> on main");
 }

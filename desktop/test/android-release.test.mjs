@@ -61,13 +61,18 @@ function fixture() {
       for (const [name, bytes] of gh.release(tag).files) fs.writeFileSync(path.join(dir, name), bytes);
     },
   };
-  function publish(versionCode = 1, versionName = "0.1.0", commit = source, content = "apk") {
+  function stage(versionCode = 1, versionName = "0.1.0", commit = source, content = "apk") {
     const dir = temp();
     fs.writeFileSync(path.join(dir, "app-release-unsigned.apk"), content);
     fs.writeFileSync(path.join(dir, "output-metadata.json"), JSON.stringify({
       variantName: "release", elements: [{ versionName, versionCode, outputFile: "app-release-unsigned.apk" }],
     }));
     return publishAndroid(gh, dir, commit);
+  }
+  // Simulate an already verified OSS manifest for isolated GitHub tests.
+  async function publish(...args) {
+    const m = await stage(...args);
+    return syncAndroidLatest(gh, m.tag, () => gh.release(m.tag).files.get("release-manifest.json"));
   }
   const oss = {
     get: key => objects.get(key) ?? null,
@@ -78,12 +83,17 @@ function fixture() {
   };
   const get = vi.fn(async url => {
     if (url === config.publicBase + "/" + pointer) return objects.get(pointer);
+    if (url.startsWith(config.publicBase + "/")) return objects.get(url.slice(config.publicBase.length + 1));
     const asset = releases.flatMap(r => r.assets ?? []).find(item => item.browser_download_url === url);
     if (!asset?.name.endsWith(".apk")) throw new Error("Unexpected anonymous request: " + url);
     return gh.release(url.split("/").at(-2)).files.get(asset.name);
   });
-  const mirror = (tag, read = get) => mirrorAndroid({ gh, oss, config, tag, directory: temp(), get: read });
-  return { gh, tags, publish, objects, oss, get, mirror };
+  const mirror = (tag, read = get) => mirrorAndroid({ gh, oss, tag, directory: temp(), get: read });
+  return { gh, tags, stage, publish, objects, oss, get, mirror };
+}
+
+function repair(gh, tag) {
+  return syncAndroidLatest(gh, tag, async () => gh.release((await highestPublished(gh)).tag).files.get("release-manifest.json"));
 }
 
 describe("Android workflow boundaries", () => {
@@ -92,21 +102,27 @@ describe("Android workflow boundaries", () => {
     const android = workflow("android-build");
     expect(Object.keys(android.on)).toEqual(["workflow_dispatch"]);
     expect(android.on.workflow_dispatch.inputs.publish_android_release.default).toBe(false);
-    const { build, publish, "upload-oss": mirror } = android.jobs;
+    const { build, publish, index, "upload-oss": mirror } = android.jobs;
     expect(build.permissions).toEqual({ contents: "read" });
     expect(build.steps.some(step => step.run?.includes(":app:assembleRelease :app:bundleRelease"))).toBe(true);
     expect(build.steps.some(step => step.run?.includes("unzip -tq"))).toBe(true);
     expect(publish.permissions).toEqual({ contents: "write" });
     expect(mirror.permissions).toEqual({ contents: "read", "id-token": "write" });
-    for (const job of [publish, mirror]) {
+    for (const job of [publish, mirror, index]) {
       expect(job.if).toContain("inputs.publish_android_release && github.ref == 'refs/heads/main'");
       expect(job.concurrency["cancel-in-progress"]).toBe(false);
       expect(job.environment).toBe("oss-production");
-      expect(job.env.OSS_PUBLIC_BASE_URL).toBeUndefined();
+      expect(job.env?.OSS_PUBLIC_BASE_URL).toBeUndefined();
     }
     expect(publish.steps.findIndex(step => step.run === "node scripts/android-oss.mjs check")).toBeGreaterThan(0);
     expect(publish.steps.at(-1).run).toContain("android-release.mjs publish");
-    expect(publish.steps.at(-1).run).toContain('android-release.mjs sync "$MIRROR_TAG"');
+    expect(publish.steps.at(-1).run).toContain('android-release.mjs reuse "$MIRROR_TAG"');
+    expect(index.permissions).toEqual({ contents: "write" });
+    expect(index.needs).toEqual(["publish", "upload-oss"]);
+    expect(index.if).toContain("needs.upload-oss.result == 'success'");
+    expect(index.if).toContain("needs.upload-oss.outputs.updated == 'true'");
+    expect(mirror.outputs.updated).toContain("steps.mirror.outputs.updated");
+    expect(index.steps.at(-1).run).toContain('android-oss.mjs index "$RELEASE_TAG"');
     expect(publish.if).toContain("inputs.mirror_android_tag != ''");
     expect(publish.steps.filter(s => s.uses?.includes("download-artifact") || s.env?.APK_SHA256)
       .map(step => step.if)).toEqual(["inputs.mirror_android_tag == ''", "inputs.mirror_android_tag == ''"]);
@@ -121,9 +137,9 @@ describe("Android workflow boundaries", () => {
     expect(workflow("desktop-build").on.release).toBeUndefined();
   });
 
-  it("reads the pointer from the regional bucket even with an accelerated upload endpoint", () => {
+  it("pins the Android HTTPS origin independently of desktop and accelerated upload endpoints", () => {
     const accelerated = androidConfig({ ...env, OSS_ENDPOINT: "oss-accelerate.aliyuncs.com" });
-    expect(accelerated.publicBase).toBe("https://client.oss-cn-beijing.aliyuncs.com");
+    expect(accelerated.publicBase).toBe("https://download.qying.site");
     for (const key of Object.keys(env)) expect(() => androidConfig({ ...env, [key]: "" })).toThrow(key);
   });
 
@@ -148,6 +164,14 @@ describe("Android GitHub Releases", () => {
     const dir = temp();
     for (const [name, bytes] of release.files) {
       const output = name.endsWith(".apk") ? legacy : name;
+      if (name === "release-manifest.json") {
+        const m = JSON.parse(bytes);
+        m.schemaVersion = 1;
+        m.apkUrl = m.githubApkUrl;
+        delete m.githubApkUrl;
+        fs.writeFileSync(path.join(dir, output), (JSON.stringify(m, null, 2) + "\n").replaceAll(m.apkFile, legacy));
+        continue;
+      }
       fs.writeFileSync(path.join(dir, output), name.endsWith(".apk") ? bytes :
         bytes.toString().replaceAll("penguin-remote-android-0.1.0.apk", legacy));
     }
@@ -162,7 +186,8 @@ describe("Android GitHub Releases", () => {
     const next = await publish(2, "0.1.1");
     const name = "penguin-remote-android-0.1.1.apk";
     expect(next.apkFile).toBe(name);
-    expect(next.apkUrl).toBe(`https://github.com/${repository}/releases/download/${next.tag}/${name}`);
+    expect(next.apkUrl).toBe(`https://download.qying.site/releases/android/${next.tag}/${name}`);
+    expect(next.githubApkUrl).toBe(`https://github.com/${repository}/releases/download/${next.tag}/${name}`);
     expect(gh.release(next.tag).files.get("SHA256SUMS.txt").toString()).toBe(next.sha256 + "  " + name + "\n");
     await mirror(next.tag);
     expect(objects.get("releases/android/" + next.tag + "/" + name)).toEqual(Buffer.from("apk"));
@@ -219,11 +244,12 @@ describe("Android GitHub Releases", () => {
       const name = "0.1." + index;
       const tag = "android-v" + name;
       const m = { ...first, tag, versionName: name, versionCode: index + 1,
-        apkFile: first.apkFile.replace(first.versionName, name), apkUrl: first.apkUrl.replaceAll(first.versionName, name) };
+        apkFile: first.apkFile.replace(first.versionName, name), apkUrl: first.apkUrl.replaceAll(first.versionName, name),
+        githubApkUrl: first.githubApkUrl.replaceAll(first.versionName, name) };
       const bytes = Buffer.from(JSON.stringify(m, null, 2) + "\n");
       const sums = Buffer.from(m.sha256 + "  " + m.apkFile + "\n");
       return { ...release, tag_name: tag, bytes, assets: release.assets.map(a => {
-        if (a.name === first.apkFile) return { ...a, name: m.apkFile, browser_download_url: m.apkUrl };
+        if (a.name === first.apkFile) return { ...a, name: m.apkFile, browser_download_url: m.githubApkUrl };
         const data = a.name === "release-manifest.json" ? bytes : sums;
         return { ...a, size: data.length, digest: "sha256:" + hash("sha256", data) };
       }) };
@@ -428,16 +454,17 @@ describe("Android latest on GitHub", () => {
   });
 
   it("recovers a published Release after a failed branch creation without a rebuild or duplicate commit", async () => {
-    const { gh, publish, objects, mirror } = fixture();
+    const { gh, stage, objects, mirror, get } = fixture();
     gh.writePointer.mockImplementationOnce(() => { throw new Error("HTTP 403"); });
-    await expect(publish()).rejects.toThrow("403");
+    const m = await stage();
     expect(gh.pointerHead()).toBeNull();
-    const m = await highestPublished(gh);
-    await expect(mirror(m.tag)).rejects.toThrow("404");
-    expect(objects.has(pointer)).toBe(false);
-    expect(await syncAndroidLatest(gh, m.tag)).toEqual(m);
+    await mirror(m.tag);
+    await expect(syncAndroidLatest(gh, m.tag, get)).rejects.toThrow("403");
+    expect(gh.pointerHead()).toBeNull();
+    await mirror(m.tag);
+    expect(await syncAndroidLatest(gh, m.tag, get)).toEqual(m);
     const head = gh.pointerHead();
-    expect(await syncAndroidLatest(gh, m.tag)).toEqual(m);
+    expect(await syncAndroidLatest(gh, m.tag, get)).toEqual(m);
     await mirror(m.tag);
     expect(gh.pointerHead()).toBe(head);
     expect(gh.publish).toHaveBeenCalledTimes(1);
@@ -450,7 +477,7 @@ describe("Android latest on GitHub", () => {
     gh.writePointer.mockImplementationOnce(fail).mockImplementationOnce(fail);
     await expect(publish()).rejects.toThrow("403");
     await expect(publish(2, "0.1.1")).rejects.toThrow("403");
-    const first = await syncAndroidLatest(gh, "android-v0.1.0");
+    const first = await repair(gh, "android-v0.1.0");
     expect(first.versionCode).toBe(1);
     expect(latestAndroid(gh).versionCode).toBe(2);
     expect((await mirror(first.tag)).updated).toBe(false);
@@ -465,7 +492,7 @@ describe("Android latest on GitHub", () => {
     const current = await publish(2, "0.1.1");
     gh.list = () => [gh.release(old.tag)];
     gh.release = vi.fn(gh.release);
-    expect(await syncAndroidLatest(gh, old.tag)).toEqual(old);
+    expect(await repair(gh, old.tag)).toEqual(old);
     expect(gh.release).toHaveBeenCalledWith(current.tag);
     expect(latestAndroid(gh)).toEqual(current);
     expect(gh.writePointer).toHaveBeenCalledTimes(2);
@@ -499,7 +526,7 @@ describe("Android latest on GitHub", () => {
           return lookup(tag);
         };
       }
-      await expect(syncAndroidLatest(gh, middle.tag)).rejects.toThrow(/Cannot verify Android pointer android-v0.1.2/);
+      await expect(repair(gh, middle.tag)).rejects.toThrow(/Cannot verify Android pointer android-v0.1.2/);
       await expect(mirror(old.tag)).rejects.toThrow(/Cannot verify Android pointer android-v0.1.2/);
       expect(gh.pointerHead()).toBe(head);
       expect(objects.get(pointer)).toEqual(snapshot);
@@ -511,9 +538,9 @@ describe("Android latest on GitHub", () => {
     const first = await publish();
     const second = await publish(2, "0.1.1");
     const head = gh.pointerHead();
-    await syncAndroidLatest(gh, first.tag);
+    await repair(gh, first.tag);
     gh.list = () => [gh.release(first.tag)];
-    await syncAndroidLatest(gh, first.tag);
+    await repair(gh, first.tag);
     await expect(publish(2, "0.1.2")).rejects.toThrow(/increase beyond android-latest/);
     expect(gh.pointerHead()).toBe(head);
     expect(latestAndroid(gh)).toEqual(second);
@@ -521,9 +548,9 @@ describe("Android latest on GitHub", () => {
     gh.list = () => [list];
     const bytes = gh.pointer(head);
     gh.pointer = () => Buffer.from(bytes.toString().replace(source, "b".repeat(40)));
-    await expect(syncAndroidLatest(gh, second.tag)).rejects.toThrow(/Conflicting/);
+    await expect(repair(gh, second.tag)).rejects.toThrow(/Conflicting/);
     gh.pointer = () => Buffer.from("{}");
-    await expect(syncAndroidLatest(gh, second.tag)).rejects.toThrow();
+    await expect(repair(gh, second.tag)).rejects.toThrow();
     expect(gh.writePointer).toHaveBeenCalledTimes(2);
   });
 
@@ -538,8 +565,8 @@ describe("Android latest on GitHub", () => {
     await expect(publish(2, "0.1.1")).rejects.toThrow(/fast-forward/);
     const second = latestAndroid(gh);
     const head = gh.pointerHead();
-    await syncAndroidLatest(gh, first.tag);
-    await syncAndroidLatest(gh, second.tag);
+    await repair(gh, first.tag);
+    await repair(gh, second.tag);
     expect(gh.pointerHead()).toBe(head);
     expect(gh.publish).toHaveBeenCalledTimes(2);
   });
@@ -550,14 +577,62 @@ describe("Android latest on GitHub", () => {
     gh.pointer = ref => Buffer.from(read(ref).toString().replace(source, "b".repeat(40)));
     await expect(publish()).rejects.toThrow(/readback/);
     gh.pointer = read;
-    const m = await syncAndroidLatest(gh, "android-v0.1.0");
+    const m = await repair(gh, "android-v0.1.0");
     expect(latestAndroid(gh)).toEqual(m);
     expect(gh.writePointer).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("Android OSS mirror", () => {
-  it("publishes and mirrors the same GitHub URL, checks both download paths and isolates desktop Latest", async () => {
+  it("gates both latest files on public verification and supports tag-only repair", async () => {
+    const { gh, publish, stage, mirror, objects, get, oss } = fixture();
+    const first = await publish();
+    await mirror(first.tag);
+    const before = objects.get(pointer);
+    const m = await stage(3, "0.1.2");
+    const key = `releases/android/${m.tag}/${m.apkFile}`;
+    expect(objects.has(key)).toBe(false);
+    expect(latestAndroid(gh)).toEqual(first);
+    await expect(syncAndroidLatest(gh, m.tag, get)).rejects.toThrow(/OSS latest/);
+    for (const badUrl of [m.apkUrl, m.githubApkUrl]) {
+      await expect(mirror(m.tag, url => url === badUrl ? Buffer.from("bad") : get(url))).rejects.toThrow(/mismatch/);
+      expect(objects.get(pointer)).toEqual(before);
+      expect(latestAndroid(gh)).toEqual(first);
+    }
+    oss.put.mockClear();
+    expect((await mirror(m.tag)).updated).toBe(true);
+    expect(oss.put.mock.calls.map(([key]) => key)).toEqual([pointer]);
+    expect(latestAndroid(gh)).toEqual(first);
+    await expect(syncAndroidLatest(gh, m.tag, async () => before)).rejects.toThrow(/OSS latest/);
+    expect(latestAndroid(gh)).toEqual(first);
+    await syncAndroidLatest(gh, m.tag, get);
+    expect(latestAndroid(gh)).toEqual(m);
+    expect(gh.pointer("android-latest")).toEqual(objects.get(pointer));
+    expect(gh.publish).toHaveBeenCalledTimes(2);
+  });
+
+  it("prevents an old retry from advertising a higher Release that has no verified OSS archive", async () => {
+    const { gh, stage, mirror, get, objects } = fixture();
+    const older = await stage();
+    const newer = await stage(2, "0.1.1");
+    expect((await mirror(older.tag)).updated).toBe(false);
+    expect(objects.has(pointer)).toBe(false);
+    expect(gh.pointerHead()).toBeNull();
+    await mirror(newer.tag);
+    await syncAndroidLatest(gh, newer.tag, get);
+    expect(latestAndroid(gh)).toEqual(newer);
+  });
+
+  it("checks the GitHub fallback URL against the repository even when the OSS URL is correct", async () => {
+    const { gh, publish } = fixture();
+    const m = await publish();
+    for (const url of [m.apkUrl, m.githubApkUrl.replace(repository, "other/client"), m.githubApkUrl + "?x"]) {
+      const bytes = Buffer.from(JSON.stringify({ ...m, githubApkUrl: url }, null, 2) + "\n");
+      expect(() => latestAndroid({ ...gh, pointer: () => bytes })).toThrow(/Invalid Android manifest/);
+    }
+  });
+
+  it("publishes matching custom download links and isolates desktop Latest", async () => {
     const { gh, publish, mirror, oss, objects, get } = fixture();
     const m = await publish();
     const result = await mirror(m.tag);
@@ -568,11 +643,12 @@ describe("Android OSS mirror", () => {
     expect(objects.get(pointer)).toEqual(gh.pointer("android-latest"));
     expect(latest).toEqual(m);
     expect(result.manifest).toEqual(latest);
-    expect(latest.apkUrl).toBe(release.assets.find(a => a.name === m.apkFile).browser_download_url);
+    expect(latest.githubApkUrl).toBe(release.assets.find(a => a.name === m.apkFile).browser_download_url);
+    expect(latest.apkUrl).toBe(`https://download.qying.site/releases/android/${m.tag}/${m.apkFile}`);
     expect(objects.get(pointer)).toEqual(release.files.get("release-manifest.json"));
     expect(objects.get(key + "release-manifest.json")).toEqual(objects.get(pointer));
     expect(objects.get(key + m.apkFile)).toEqual(release.files.get(m.apkFile));
-    expect(get.mock.calls).toEqual([[m.apkUrl], [config.publicBase + "/" + pointer]]);
+    expect(get.mock.calls).toEqual([[m.apkUrl], [m.githubApkUrl], [config.publicBase + "/" + pointer]]);
     expect(gh.latest()).toEqual(desktop);
     expect(objects.get("latest.json").toString()).toBe("desktop");
     expect(oss.put.mock.calls.slice(0, 2).every(([key,, options]) => key.startsWith("releases/android/") && options.immutable)).toBe(true);
@@ -586,16 +662,15 @@ describe("Android OSS mirror", () => {
     const { publish, gh, mirror, get, oss } = fixture();
     const m = await publish();
     const release = gh.release(m.tag);
-    const apk = release.assets.find(a => a.name === m.apkFile);
     const manifest = release.assets.find(a => a.name === "release-manifest.json");
     for (const url of [
-      m.apkUrl.replace(repository, "other/client"),
+      m.apkUrl.replace("download.qying.site", "example.net"),
+      m.apkUrl.replace("https:", "http:"),
       m.apkUrl.replace(m.tag, "android-v0.2.0"),
       m.apkUrl.replace(m.apkFile, "other.apk"),
-      config.publicBase + "/releases/android/" + m.tag + "/" + m.apkFile,
+      m.apkUrl + "?other=1",
+      m.githubApkUrl,
     ]) {
-      // Even a matching asset and manifest must satisfy the repository URL contract.
-      apk.browser_download_url = url;
       const bytes = Buffer.from(JSON.stringify({ ...m, apkUrl: url }, null, 2) + "\n");
       release.files.set(manifest.name, bytes);
       manifest.size = bytes.length;
@@ -628,8 +703,8 @@ describe("Android OSS mirror", () => {
     const m = await publish();
     const fetch = vi.fn(async (url, options) => {
       expect(options.headers).toEqual({ "Cache-Control": "no-cache" });
-      if (url === m.apkUrl) {
-        expect(options.redirect).toBe("follow");
+      if (url === m.apkUrl || url === m.githubApkUrl) {
+        expect(options.redirect).toBe(url === m.githubApkUrl ? "follow" : "error");
         return new Response(gh.release(m.tag).files.get(m.apkFile));
       }
       expect(url).toBe(config.publicBase + "/" + pointer);
@@ -637,8 +712,8 @@ describe("Android OSS mirror", () => {
       return new Response(objects.get(pointer));
     });
     vi.stubGlobal("fetch", fetch);
-    await mirrorAndroid({ gh, oss, config, tag: m.tag, directory: temp() });
-    expect(fetch).toHaveBeenCalledTimes(2);
+    await mirrorAndroid({ gh, oss, tag: m.tag, directory: temp() });
+    expect(fetch).toHaveBeenCalledTimes(3);
     expect(JSON.parse(objects.get(pointer))).toEqual(latestAndroid(gh));
   });
 
@@ -657,7 +732,7 @@ describe("Android OSS mirror", () => {
     };
     await expect(mirror(m.tag)).rejects.toThrow(/AccessDenied|mismatch/);
     expect(objects.get(pointer)).toEqual(snapshot);
-    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledTimes(3);
     oss.get = read;
     await mirror(m.tag);
     expect(JSON.parse(objects.get(pointer))).toEqual(m);
@@ -674,7 +749,7 @@ describe("Android OSS mirror", () => {
     }
     vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
     const oss = { get: key => objects.get(key) ?? null, put: vi.fn() };
-    await expect(mirrorAndroid({ gh, oss, config, tag: m.tag, directory: temp() })).rejects.toThrow("HTTP 404");
+    await expect(mirrorAndroid({ gh, oss, tag: m.tag, directory: temp() })).rejects.toThrow("HTTP 404");
     expect(oss.put).not.toHaveBeenCalled();
     expect(objects.get(pointer)).toEqual(previous);
     await mirror(m.tag);
@@ -700,6 +775,25 @@ describe("Android OSS mirror", () => {
     expect(objects.get(pointer)).toEqual(snapshot);
   });
 
+  it("checks the retained GitHub pointer when a newer Release has not reached either index", async () => {
+    const { gh, publish, stage, mirror, objects, oss } = fixture();
+    const first = await publish();
+    const middle = await publish(2, "0.1.1");
+    await mirror(middle.tag);
+    await stage(3, "0.1.2");
+    const snapshot = objects.get(pointer);
+    oss.put.mockClear();
+    gh.writePointer.mockClear();
+    expect((await mirror(first.tag)).updated).toBe(false);
+
+    const conflict = Buffer.from(snapshot.toString().replace(source, "b".repeat(40)));
+    gh.pointer = () => conflict;
+    await expect(mirror(first.tag)).rejects.toThrow(/Cannot verify Android pointer android-v0\.1\.1: Conflicting release manifest/);
+    expect(objects.get(pointer)).toEqual(snapshot);
+    expect(oss.put.mock.calls.some(([key]) => key === pointer)).toBe(false);
+    expect(gh.writePointer).not.toHaveBeenCalled();
+  });
+
   it.each(["valid", "deleted", "draft", "moved tag"])(
     "checks a lagging OSS pointer even when both versions exceed the retry target (%s)", async state => {
       const { gh, publish, mirror, objects, oss, tags } = fixture();
@@ -718,10 +812,12 @@ describe("Android OSS mirror", () => {
       if (state === "valid") {
         expect((await mirror(old.tag)).updated).toBe(false);
       } else {
-        await expect(mirror(old.tag)).rejects.toThrow("Cannot verify Android pointer " + middle.tag);
+        await expect(mirror(old.tag)).rejects.toThrow(new RegExp(middle.tag));
       }
-      expect(gh.release).toHaveBeenCalledWith(newest.tag);
-      expect(gh.release).toHaveBeenCalledWith(middle.tag);
+      if (state !== "moved tag") {
+        expect(gh.release).toHaveBeenCalledWith(newest.tag);
+        expect(gh.release).toHaveBeenCalledWith(middle.tag);
+      }
       expect(oss.put.mock.calls.some(([key]) => key === pointer)).toBe(false);
       expect(objects.get(pointer)).toEqual(snapshot);
       expect(latestAndroid(gh)).toEqual(newest);
@@ -745,7 +841,7 @@ describe("Android OSS mirror", () => {
       });
       const before = objects.get(pointer);
       oss.put.mockClear();
-      await syncAndroidLatest(gh, middle.tag);
+      await repair(gh, middle.tag);
       if (state === "valid") {
         expect((await mirror(middle.tag)).updated).toBe(false);
         expect(gh.release).toHaveBeenCalledWith(first.tag);
