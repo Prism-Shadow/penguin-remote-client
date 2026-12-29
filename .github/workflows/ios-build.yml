@@ -19,6 +19,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test App Store update policy
+        run: |
+          swiftc PenguinRemote/UpdatePolicy.swift tests/UpdatePolicyTests.swift -o "$RUNNER_TEMP/update-tests"
+          "$RUNNER_TEMP/update-tests"
+
       - name: Build release app for iOS Simulator
         run: |
           xcodebuild -version

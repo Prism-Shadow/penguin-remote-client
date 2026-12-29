@@ -423,6 +423,29 @@ testing and paired Penguin Go/frps/Gateway deployment verification before making
 the feature generally available. Existing unbound desktop credentials require
 a fresh sign-in. The client does not deploy any server service.
 
+## Mobile update checks
+
+Both clients check at launch and when returning to the foreground, at most
+once per day after success or every 30 minutes after failure. On the connection options or
+connection error page, tap the info icon at the top right to see the installed
+version and check for updates manually.
+
+For iOS, use the same incremental version for both Xcode marketing version
+settings and the App Store Connect release, starting with 1.0.1. Continue to
+increment the separate build number on upload. The app compares numeric version
+components with the default US lookup for app 6843965446 and opens a region-free
+App Store link. Availability in other regions can lag. TestFlight builds use
+TestFlight for updates. Debug builds allow manual lookup.
+
+For Android, increase both versionName and versionCode. The updater reads the
+schema 2 Android pointer from OSS with GitHub fallback and checks the size,
+SHA-256, package ID, version and current signing certificates before requesting
+installation. The user grants installation access and confirms the update in
+the system installer. Use the same release signing key for every production
+APK and generate release metadata from the final signed bytes. The unsigned
+test workflow below cannot produce installable production updates. Do not
+publish its outputs as upgrades for signed clients.
+
 ## Android unsigned releases
 
 Manually dispatch **Android unsigned release build** (`android-build.yml`).

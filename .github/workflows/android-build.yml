@@ -65,8 +65,8 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Build release APK and AAB
-        run: ./gradlew :app:assembleRelease :app:bundleRelease
+      - name: Run unit tests and build release APK and AAB
+        run: ./gradlew :app:testReleaseUnitTest :app:assembleRelease :app:bundleRelease
 
       - name: Verify and list release packages
         id: verify_packages

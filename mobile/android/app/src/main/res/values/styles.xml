@@ -13,4 +13,7 @@
         <!-- Native selection handles need a visible color on both web themes. -->
         <item name="android:colorAccent">#487CC1</item>
     </style>
+    <style name="UpdateDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/penguin_accent</item>
+    </style>
 </resources>

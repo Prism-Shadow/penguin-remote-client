@@ -18,7 +18,8 @@ import java.util.UUID
 internal class CompletionNotifications(private val activity: Activity) {
     private val manager = activity.getSystemService(NotificationManager::class.java)
     private val preferences = activity.getSharedPreferences("completion_notifications", Activity.MODE_PRIVATE)
-    private var requestingPermission = false
+    var requestingPermission = false
+        private set
     private var permissionReply: ((String) -> Unit)? = null
 
     fun requestOnFirstLaunch() {

@@ -14,6 +14,8 @@
 		010000000000000000000006 /* CompletionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000007 /* CompletionNotifications.swift */; };
 		010000000000000000000007 /* harness-notifications.js in Resources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000008 /* harness-notifications.js */; };
 		010000000000000000000008 /* HarnessDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000009 /* HarnessDownload.swift */; };
+		010000000000000000000021 /* UpdatePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000021 /* UpdatePolicy.swift */; };
+		010000000000000000000022 /* AppUpdateManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 020000000000000000000022 /* AppUpdateManager.swift */; };
 		010000000000000000000009 /* harness-download.js in Resources */ = {isa = PBXBuildFile; fileRef = 02000000000000000000000A /* harness-download.js */; };
 		01000000000000000000000A /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000001 /* Localizable.strings */; };
 		01000000000000000000000B /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000002 /* InfoPlist.strings */; };
@@ -35,6 +37,8 @@
 		020000000000000000000007 /* CompletionNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompletionNotifications.swift; sourceTree = "<group>"; };
 		020000000000000000000008 /* harness-notifications.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "harness-notifications.js"; path = "Resources/harness-notifications.js"; sourceTree = "<group>"; };
 		020000000000000000000009 /* HarnessDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarnessDownload.swift; sourceTree = "<group>"; };
+		020000000000000000000021 /* UpdatePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdatePolicy.swift; sourceTree = "<group>"; };
+		020000000000000000000022 /* AppUpdateManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdateManager.swift; sourceTree = "<group>"; };
 		02000000000000000000000A /* harness-download.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "harness-download.js"; path = "Resources/harness-download.js"; sourceTree = "<group>"; };
 		02000000000000000000000B /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = "en.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		02000000000000000000000C /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
@@ -72,6 +76,8 @@
 				020000000000000000000007 /* CompletionNotifications.swift */,
 				020000000000000000000008 /* harness-notifications.js */,
 				020000000000000000000009 /* HarnessDownload.swift */,
+				020000000000000000000021 /* UpdatePolicy.swift */,
+				020000000000000000000022 /* AppUpdateManager.swift */,
 				02000000000000000000000A /* harness-download.js */,
 				02000000000000000000000F /* web-selection.js */,
 				020000000000000000000010 /* PrivacyInfo.xcprivacy */,
@@ -108,6 +114,8 @@
 				010000000000000000000003 /* RemoteWebFlow.swift in Sources */,
 				010000000000000000000006 /* CompletionNotifications.swift in Sources */,
 				010000000000000000000008 /* HarnessDownload.swift in Sources */,
+				010000000000000000000021 /* UpdatePolicy.swift in Sources */,
+				010000000000000000000022 /* AppUpdateManager.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -208,6 +216,7 @@
 			buildSettings = {
 				CLANG_ENABLE_MODULES = YES;
 				ENABLE_TESTABILITY = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -237,7 +246,7 @@
 			INFOPLIST_KEY_NSMicrophoneUsageDescription = "Penguin Harness uses the microphone to record and transcribe audio in chat.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 1.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = org.penguin.remote.preview;
 				PUSH_ENVIRONMENT = development;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -260,7 +269,7 @@
 			INFOPLIST_KEY_NSMicrophoneUsageDescription = "Penguin Harness uses the microphone to record and transcribe audio in chat.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 1.0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = org.penguin.remote.preview;
 				PUSH_ENVIRONMENT = production;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = PUSH_PRODUCTION;

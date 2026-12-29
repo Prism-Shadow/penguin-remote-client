@@ -84,13 +84,21 @@
         }
         try {
             refreshTimeout();
-            // Start before the first await, including for blob URLs created outside this page.
-            const response = blob ? new Response(blob) : await fetch(url, {
+            const request = () => fetch(url, {
                 credentials: "same-origin",
                 redirect: "error",
                 signal: controller.signal,
             });
-            if (response.status !== 200 || !response.body) throw new Error("Download response failed");
+            // A different context may revoke a Blob URL as soon as this click returns.
+            // Start reading it before the first await and handle rejection while iOS reserves the transfer.
+            const pendingBlob = !blob && url.protocol === "blob:" ? request().catch(() => null) : null;
+            if (ios) {
+                const prepared = await send({ op: "prepare", id });
+                if (prepared === "busy") return;
+                if (prepared !== "ok") throw new Error("Could not prepare download");
+            }
+            const response = blob ? new Response(blob) : await (pendingBlob ?? request());
+            if (response?.status !== 200 || !response.body) throw new Error("Download response failed");
             const mime = response.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
             const nameFromHeader = responseName(response);
             if (url.protocol === "https:" && !nameFromHeader &&
@@ -101,7 +109,7 @@
                 (url.protocol === "blob:" ? "download" : decodeName(url.pathname.split("/").pop())) || "download";
             reader = response.body.getReader();
             const started = await send({ op: "begin", id, name, mime });
-            if (started === "busy") return;
+            if (started === "busy" || started === "cancelled") return;
             if (started !== "ok") throw new Error("Could not start download");
             while (true) {
                 refreshTimeout();
