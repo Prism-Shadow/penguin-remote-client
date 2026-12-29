@@ -17,22 +17,43 @@ import (
 	"github.com/hashicorp/yamux"
 )
 
-// Observe actual control I/O without changing the dispatcher's error handling.
+// Observe actual control I/O and terminate this control on failed writes.
 // Messages, credentials and raw errors are deliberately excluded from logs.
 type diagnosticControlReadWriter struct {
 	msg.ReadWriter
-	xl *xlog.Logger
+	xl  *xlog.Logger
+	ctl *Control
 }
 
 func (rw *diagnosticControlReadWriter) ReadMsg() (msg.Message, error) {
 	m, err := rw.ReadWriter.ReadMsg()
 	if err != nil {
+		if rw.ctl != nil {
+			if !rw.ctl.closing.Load() && rw.ctl.ctx.Err() == nil {
+				rw.ctl.trace.emit("control_read_failed", "", err, 0)
+			}
+			rw.ctl.closeSession()
+		}
 		rw.xl.Debugf("control read failed: %s", controlDiagnosticReason(err))
 	}
 	return m, err
 }
 
 func (rw *diagnosticControlReadWriter) WriteMsg(m msg.Message) error {
+	if ctl := rw.ctl; ctl != nil {
+		if ctl.ctx.Err() != nil && !ctl.closing.Load() {
+			return ctl.ctx.Err()
+		}
+		if _, ok := m.(*msg.NewProxy); ok && ctl.trace != nil {
+			now := time.Now()
+			ctl.registrationSent.Store(&now)
+		}
+		if _, ok := m.(*msg.Ping); ok {
+			ctl.trace.emit("heartbeat_write_started", "", nil, 0)
+		}
+		ctl.sessionCtx.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		defer ctl.sessionCtx.Conn.SetWriteDeadline(time.Time{})
+	}
 	_, heartbeat := m.(*msg.Ping)
 	if heartbeat {
 		rw.xl.Debugf("heartbeat write started")
@@ -40,8 +61,19 @@ func (rw *diagnosticControlReadWriter) WriteMsg(m msg.Message) error {
 	started := time.Now()
 	err := rw.ReadWriter.WriteMsg(m)
 	if err != nil {
+		if rw.ctl != nil {
+			if !rw.ctl.closing.Load() && rw.ctl.ctx.Err() == nil {
+				rw.ctl.trace.emit("control_write_failed", "", err, time.Since(started))
+			}
+			rw.ctl.closeSession()
+		}
 		rw.xl.Debugf("control write failed: %s", controlDiagnosticReason(err))
 	} else if heartbeat {
+		if rw.ctl != nil {
+			now := time.Now()
+			rw.ctl.lastWritten.Store(&now)
+			rw.ctl.trace.emit("heartbeat_write_completed", "", nil, time.Since(started))
+		}
 		rw.xl.Debugf("heartbeat write completed duration_ms=%d", time.Since(started).Milliseconds())
 	}
 	return err

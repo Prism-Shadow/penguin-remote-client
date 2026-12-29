@@ -87,6 +87,7 @@ func NewRunnerForBackend(cfg remote.Config, backend remote.LocalBackend) (*Runne
 	service, err := client.NewService(client.ServiceOptions{
 		Common:                 common,
 		ProtocolError:          r.protocolError,
+		Observe:                r.observe,
 		ConfigSourceAggregator: aggregator,
 		UnsafeFeatures:         unsafeFeatures,
 	})

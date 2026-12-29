@@ -26,8 +26,14 @@ Changes are restricted to:
 - client/control_session.go, client/service.go and client/control.go: ProtocolError
   callbacks consume LoginResp, NewProxyResp, Pong and StartWorkConn errors,
   including the operation name. A terminal authorization denial stops the login
-  loop. Transient failures keep retrying; reconnect backoff has no fast retry burst and
-  caps at 30 seconds. Proxy registration retains upstream's 30-second retry.
+  loop. The desktop serializes teardown, login and retry in a single loop.
+  Retry delays are jittered and capped at 12 seconds, with a fast first
+  reconnect after a minute of stable registration. Explicit proxy failures
+  retain upstream's 30-second retry. A missing reply times out after 10 seconds.
+  Login reads and writes share a 10-second deadline. Pooled work sockets
+  keep their unlimited assignment wait until the owning control exits.
+  Assigned independent TCP streams survive a control reconnect and close on
+  service cancellation, including explicit stop and terminal denial.
   A lifecycle mutex also makes close-before-Run safe and prevents a canceled
   startup from subsequently running; upstream otherwise calls a nil cancel.
 - pkg/util/util: a finite exact `penguin_remote:<reason>:retry|stop` vocabulary survives
@@ -49,7 +55,16 @@ Changes are restricted to:
   server option so control heartbeats and Harness traffic use separate sockets.
 - client/control_diagnostics.go: observes control reads and actual Ping writes,
   logging only fixed error categories and write durations. The application's
-  opt-in allowlist also captures mux failures; I/O results and timers are unchanged.
+  structured observer records control and work milestones via recovery.go.
+  Client control writes are limited to five seconds and failures close the
+  owning session without changing the shared server dispatcher.
+- client/tcp_dial.go and client/connector.go: bound the desktop TCP dial,
+  proxy negotiation and TLS handshake together, then remove all setup
+  deadlines. Only the private authenticated loopback bridge receives the
+  process-local correlation header. The FRP wire format is unchanged.
+- client/proxy/proxy_wrapper.go: read the running phase under the wrapper lock.
+- client/recovery_test.go: exercise heartbeat, registration, retry, transport
+  deadlines and cancellation with virtual time and loopback fixtures.
 - pkg/config/v1/client.go: no implicit http_proxy fallback. The application
   supplies its chosen route explicitly.
 - pkg/transport/tls.go: system trust verification stays enabled when no custom

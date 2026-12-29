@@ -18,13 +18,18 @@ export function systemRoute(result: string): { kind: string; host?: string; port
   if (!match || Number(match[3]) < 1 || Number(match[3]) > 65535) throw new Error("system_proxy_unavailable");
   return { kind: match[1]!, host: match[2]!, port: Number(match[3]) };
 }
-function connected(host: string, port: number, secure = false): Promise<net.Socket> {
+function connected(host: string, port: number, signal: AbortSignal, secure = false): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     const s = secure ? tls.connect({ host, port, servername: host }) : net.connect({ host, port });
-    s.setTimeout(15000, () => s.destroy(new Error("network_timeout")));
+    const abort = () => s.destroy(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    s.once("close", () => signal.removeEventListener("abort", abort));
     s.once("error", reject);
+    if (signal.aborted) abort();
     s.once(secure ? "secureConnect" : "connect", () => {
       s.removeListener("error", reject);
+      // Preserve an error listener across the handoff to the relay.
+      s.on("error", () => s.destroy());
       // The bridge owns this TCP socket to the target or the selected proxy.
       s.setKeepAlive(true, TCP_KEEPALIVE_IDLE_MS);
       resolve(s);
@@ -35,7 +40,7 @@ async function readUntil(s: net.Socket, done: (data: Buffer) => number): Promise
   return new Promise((resolve, reject) => {
     let data: Buffer = Buffer.alloc(0);
     const cleanup = () => { s.off("data", onData); s.off("error", fail); s.off("close", fail); };
-    const fail = () => { cleanup(); reject(new Error("proxy_failed")); };
+    const fail = (error?: unknown) => { cleanup(); reject(error instanceof Error ? error : new Error("proxy_failed")); };
     const onData = (chunk: Buffer) => {
       data = Buffer.concat([data, chunk]); if (data.length > 16384) { fail(); return; }
       const n = done(data);
@@ -44,26 +49,97 @@ async function readUntil(s: net.Socket, done: (data: Buffer) => number): Promise
     s.on("data", onData); s.once("error", fail); s.once("close", fail); s.resume();
   });
 }
-async function tunnel(resolveProxy: Resolver, host: string, port: number, canceled: () => boolean, observer?: NetworkObserver, connection = 0): Promise<net.Socket> {
-  const routes = (await resolveProxy("https://" + (host.includes(":") ? "[" + host + "]" : host) + ":" + port)).split(";").map(s=>s.trim()).filter(Boolean);
-  for (const entry of routes) {
-   if (canceled()) throw new Error("system_proxy_unavailable");
-   const started = Date.now();
-   let kind: string | undefined;
-   try {
-     const route = systemRoute(entry); kind = route.kind;
-     notify(observer, { event: "bridge_route_selected", connection, kind });
-     return await routedTunnel(route,host,port);
-   } catch (error) {
-     notify(observer, { event: "bridge_route_failed", connection, ...(kind ? { kind } : {}), reason: networkReason(error), durationMs: Date.now() - started });
-     /* Only PAC-declared fallback routes are considered. */
-   }
+type BoundedResolver = (url: string, signal: AbortSignal) => Promise<string>;
+
+function boundedResolver(resolveProxy: Resolver): BoundedResolver {
+  // Electron cannot cancel an outstanding PAC lookup. Limit live waiters,
+  // then allow just one real request to test recovery after repeated stalls.
+  let active = 0;
+  let abandoned = 0;
+  let nextProbe = 0;
+  let cooldown = 1000;
+  return async (url, signal) => {
+    const probe = abandoned >= 128;
+    if (active >= 128 || (probe && (active > 0 || performance.now() < nextProbe))) {
+      throw new Error("system_proxy_unavailable");
+    }
+    active++;
+    try {
+      const routes = await abortable(signal, resolveProxy(url));
+      signal.throwIfAborted();
+      if (probe) {
+        abandoned = 0;
+        cooldown = 1000;
+      }
+      return routes;
+    } catch (error) {
+      if (signal.aborted) abandoned = Math.min(128, abandoned + 1);
+      if (probe) {
+        nextProbe = performance.now() + cooldown;
+        cooldown = Math.min(30000, cooldown * 2);
+      }
+      throw error;
+    } finally {
+      active--;
+    }
+  };
+}
+
+async function tunnel(resolveProxy: BoundedResolver, host: string, port: number, signal: AbortSignal, deadline: number, observer?: NetworkObserver, connection = 0): Promise<net.Socket> {
+  const startedResolve = Date.now();
+  const target = "https://" + (host.includes(":") ? "[" + host + "]" : host) + ":" + port;
+  let result: string;
+  try {
+    result = await resolveProxy(target, signal);
+  } catch (error) {
+    notify(observer, { event: "bridge_resolve_failed", connection, reason: networkReason(error), durationMs: Date.now() - startedResolve });
+    throw error;
+  }
+  const routes = result.split(";").map(s=>s.trim()).filter(Boolean);
+  notify(observer, {event:"bridge_resolved", connection, durationMs: Date.now() - startedResolve});
+  for (const [index, entry] of routes.entries()) {
+    signal.throwIfAborted();
+    const started = performance.now();
+    const remaining = deadline - started;
+    if (remaining <= 0) throw new Error("network_timeout");
+
+    // Reserve time for the remaining PAC entries. A route timeout destroys
+    // only its own socket. The parent signal still cancels the whole request.
+    const routeController = new AbortController();
+    const routeSignal = AbortSignal.any([signal, routeController.signal]);
+    const timer = setTimeout(() => routeController.abort(new Error("network_timeout")),
+      Math.max(1, Math.floor(remaining / (routes.length - index))));
+    let kind: string | undefined;
+    try {
+      const route = systemRoute(entry);
+      kind = route.kind;
+      notify(observer, { event: "bridge_route_selected", connection, kind });
+      const socket = await routedTunnel(route, host, port, routeSignal);
+      notify(observer, { event: "bridge_route_ready", connection, kind, durationMs: Math.round(performance.now() - started) });
+      return socket;
+    } catch (error) {
+      notify(observer, { event: "bridge_route_failed", connection, ...(kind ? { kind } : {}),
+        reason: networkReason(routeSignal.aborted ? routeSignal.reason : error), durationMs: Math.round(performance.now() - started) });
+      signal.throwIfAborted();
+      if (index === routes.length - 1) throw error;
+    } finally {
+      clearTimeout(timer);
+    }
   }
   throw new Error("system_proxy_unavailable");
 }
-async function routedTunnel(route:ReturnType<typeof systemRoute>,host:string,port:number):Promise<net.Socket>{
-  if (route.kind === "DIRECT") { const socket=await connected(host,port);socket.setTimeout(0);return socket; }
-  const socket = await connected(route.host!, route.port!, route.kind === "HTTPS");
+function abortable<T>(signal: AbortSignal, pending: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    if (signal.aborted) abort();
+  });
+}
+
+async function routedTunnel(route:ReturnType<typeof systemRoute>,host:string,port:number,signal:AbortSignal):Promise<net.Socket>{
+  if (route.kind === "DIRECT") { const socket=await connected(host,port,signal);socket.setTimeout(0);return socket; }
+  const socket = await connected(route.host!, route.port!, signal, route.kind === "HTTPS");
   try {
     if (route.kind === "SOCKS" || route.kind === "SOCKS5") {
       const greeting = readUntil(socket, b => b.length >= 2 ? 2 : 0); socket.write(Buffer.from([5, 1, 0]));
@@ -79,27 +155,49 @@ async function routedTunnel(route:ReturnType<typeof systemRoute>,host:string,por
       const r = await response; if (!/^HTTP\/1\.[01] 200(?: |\r)/.test(r.toString())) throw new Error("proxy_failed");
     }
     socket.setTimeout(0); return socket;
-  } catch { socket.destroy(); throw new Error("proxy_failed"); }
+  } catch (error) { socket.destroy(); throw error; }
 }
-export async function startSystemBridge(resolveProxy: Resolver, observer?: NetworkObserver): Promise<{ url: string; secret: string; close: () => void }> {
+export async function startSystemBridge(resolveProxy: Resolver, observer?: NetworkObserver, timeoutMs?: number): Promise<{ url: string; secret: string; close: () => void }> {
   const secret = crypto.randomBytes(32).toString("hex");
   const auth = "Basic " + Buffer.from("remote:" + secret).toString("base64");
   const sockets = new Set<Duplex>();
   let closed = false;
   let nextConnection = 0;
+  const resolve = boundedResolver(resolveProxy);
   const server = http.createServer((_req, res) => { res.writeHead(405); res.end(); });
+  const sink = observer;
   server.on("connect", (req, client, head) => { void (async () => {
     sockets.add(client);
     client.on("error", () => client.destroy());
     client.once("close", () => sockets.delete(client));
     if (req.headers["proxy-authorization"] !== auth) { client.end("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"); return; }
     const connection = ++nextConnection;
+    // This header is local to the authenticated bridge. Upstream CONNECT
+    // requests are built separately and never inherit the local headers.
+    const tag = req.headers["x-penguin-tunnel"];
+    const match = typeof tag === "string" && /^([1-9]\d{0,14})\.(\d{1,15})$/.exec(tag);
+    const observer: NetworkObserver | undefined = sink && match
+      ? event => sink({ ...event, attempt: Number(match[1]), work: Number(match[2]) })
+      : sink;
     const started = Date.now();
+    const controller = new AbortController();
+    const abort = () => controller.abort(new Error("local_closed"));
+    const budget = timeoutMs ?? (match ? 9000 : 15000);
+    const deadline = performance.now() + budget;
+    const timer = setTimeout(() => controller.abort(new Error("network_timeout")), budget);
+    client.once("close", abort);
+    client.once("end", abort);
+    const cleanup = () => {
+      clearTimeout(timer);
+      client.off("close", abort);
+      client.off("end", abort);
+    };
     try {
       const target = new URL("http://" + req.url); const port = Number(target.port);
       if (!port || target.username || target.password || target.pathname !== "/" || target.search || target.hash) throw new Error();
-      const upstream = await tunnel(resolveProxy, target.hostname.replace(/^\[|\]$/g, ""), port, () => closed || client.destroyed, observer, connection);
-      if (closed || client.destroyed) { upstream.destroy(); client.destroy(); return; }
+      const upstream = await tunnel(resolve, target.hostname.replace(/^\[|\]$/g, ""), port, controller.signal, deadline, observer, connection);
+      cleanup();
+      if (closed || controller.signal.aborted || client.destroyed || upstream.destroyed) { upstream.destroy(); client.destroy(); return; }
       sockets.add(client); sockets.add(upstream);
       let ended = false;
       let bytesFromLocal = head.length;
@@ -131,8 +229,10 @@ export async function startSystemBridge(resolveProxy: Resolver, observer?: Netwo
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n"); if (head.length) upstream.write(head);
       client.pipe(upstream); upstream.pipe(client); upstream.resume();
     } catch (error) {
+      cleanup();
+      if (controller.signal.aborted) error = controller.signal.reason;
       notify(observer, { event: "bridge_closed", connection, reason: closed ? "shutdown" : networkReason(error), durationMs: Date.now() - started });
-      client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+      client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n", () => client.destroy());
     }
   })(); });
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });

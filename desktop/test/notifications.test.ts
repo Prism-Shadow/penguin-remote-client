@@ -60,7 +60,12 @@ function renderer(theme = "system", language = "zh") {
     fetch: () => new Promise(() => {}), setInterval: () => {}, setTimeout, clearTimeout, URL, console,
   });
   runInContext(html.match(/<script>([\s\S]*?)<\/script>/)![1]!, context);
-  const respond = (body: unknown, ok = true) => ({ok, text: async () => typeof body === "string" ? body : JSON.stringify(body)});
+  let sequence = 0;
+  const respond = (body: unknown, ok = true) => {
+    const snapshot = body && typeof body === "object" && "connectionStatus" in body
+      ? {statusSequence: ++sequence, ...body} : body;
+    return {ok, text: async () => typeof snapshot === "string" ? snapshot : JSON.stringify(snapshot)};
+  };
   return {
     element, root, context,
     respond,
@@ -81,7 +86,7 @@ describe("theme startup", () => {
     for (const [mode, id] of [["system", "themeSystem"], ["light", "themeLight"], ["dark", "themeDark"]]) {
       expect(ui.element(id!).attributes.get("aria-pressed")).toBe(String(theme === mode));
     }
-    runInContext(`applyStatus(${JSON.stringify({ ...status, theme: theme === "dark" ? "light" : "dark" })})`, ui.context);
+    runInContext(`applyStatus(${JSON.stringify({ ...status, statusSequence: 100, theme: theme === "dark" ? "light" : "dark" })})`, ui.context);
     expect(ui.root.dataset.theme).toBe(theme);
   });
 
@@ -93,7 +98,7 @@ describe("theme startup", () => {
       method: "POST", body: JSON.stringify({ theme: "light" }),
     }));
     expect(ui.root.dataset.theme).toBe("light");
-    runInContext(`applyStatus(${JSON.stringify({ ...status, theme: "dark" })})`, ui.context);
+    runInContext(`applyStatus(${JSON.stringify({ ...status, statusSequence: 100, theme: "dark" })})`, ui.context);
     expect(ui.root.dataset.theme).toBe("light");
     expect(ui.element("themeLight").attributes.get("aria-pressed")).toBe("true");
   });
@@ -104,7 +109,7 @@ describe("language startup", () => {
     const ui = renderer("system", language);
     const expected = language === "en" ? "en" : "zh-CN";
     expect(ui.root.lang).toBe(expected);
-    runInContext(`applyStatus(${JSON.stringify({ ...status, language: language === "en" ? "zh" : "en" })})`, ui.context);
+    runInContext(`applyStatus(${JSON.stringify({ ...status, statusSequence: 100, language: language === "en" ? "zh" : "en" })})`, ui.context);
     expect(ui.root.lang).toBe(expected);
     expect(ui.element(language === "en" ? "langEn" : "langZh").attributes.get("aria-pressed")).toBe("true");
   });
@@ -117,7 +122,7 @@ describe("language startup", () => {
     expect(ui.context.fetch).toHaveBeenCalledWith("/api/preferences/language", expect.objectContaining({
       method: "POST", body: JSON.stringify({ language }),
     }));
-    runInContext(`applyStatus(${JSON.stringify({ ...status, language: previous })})`, ui.context);
+    runInContext(`applyStatus(${JSON.stringify({ ...status, statusSequence: 100, language: previous })})`, ui.context);
     expect(ui.root.lang).toBe(language === "en" ? "en" : "zh-CN");
     expect(ui.element(language === "en" ? "langEn" : "langZh").attributes.get("aria-pressed")).toBe("true");
   });
