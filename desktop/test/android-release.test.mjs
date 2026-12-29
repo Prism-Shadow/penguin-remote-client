@@ -137,6 +137,40 @@ describe("Android workflow boundaries", () => {
 });
 
 describe("Android GitHub Releases", () => {
+  it("preserves the original 0.1.0 assets on retry and uses the shorter name for new releases", async () => {
+    const { gh, publish, mirror, objects } = fixture();
+    // Reconstruct the original three uploaded assets before the first pointer write.
+    gh.writePointer.mockImplementationOnce(() => { throw new Error("offline"); });
+    await expect(publish()).rejects.toThrow("offline");
+    const tag = "android-v0.1.0";
+    const release = gh.release(tag);
+    const legacy = "penguin-remote-android-0.1.0-unsigned.apk";
+    const dir = temp();
+    for (const [name, bytes] of release.files) {
+      const output = name.endsWith(".apk") ? legacy : name;
+      fs.writeFileSync(path.join(dir, output), name.endsWith(".apk") ? bytes :
+        bytes.toString().replaceAll("penguin-remote-android-0.1.0.apk", legacy));
+    }
+    release.assets = [];
+    release.files.clear();
+    for (const file of fs.readdirSync(dir)) gh.upload(tag, path.join(dir, file));
+    expect((await publish()).apkFile).toBe(legacy);
+    expect(latestAndroid(gh).apkFile).toBe(legacy);
+    await mirror(tag);
+    expect(objects.get("releases/android/" + tag + "/" + legacy)).toEqual(Buffer.from("apk"));
+
+    const next = await publish(2, "0.1.1");
+    const name = "penguin-remote-android-0.1.1.apk";
+    expect(next.apkFile).toBe(name);
+    expect(next.apkUrl).toBe(`https://github.com/${repository}/releases/download/${next.tag}/${name}`);
+    expect(gh.release(next.tag).files.get("SHA256SUMS.txt").toString()).toBe(next.sha256 + "  " + name + "\n");
+    await mirror(next.tag);
+    expect(objects.get("releases/android/" + next.tag + "/" + name)).toEqual(Buffer.from("apk"));
+    expect(JSON.parse(objects.get(pointer))).toEqual(next);
+    expect(gh.publish).toHaveBeenCalledTimes(2);
+    expect(gh.release(tag).files.has(legacy)).toBe(true);
+  });
+
   it("paginates mixed releases and chooses numeric versionCode independently of time, name and Latest", async () => {
     const { gh, publish } = fixture();
     const first = await publish(9, "1.0.0");
