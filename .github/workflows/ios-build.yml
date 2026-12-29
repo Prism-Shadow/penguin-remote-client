@@ -2,13 +2,18 @@ name: iOS unsigned simulator build
 
 on:
   workflow_dispatch:
+    inputs:
+      use_intel:
+        description: Use an Intel Mac for this build
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.use_intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 30
     defaults:
       run:
