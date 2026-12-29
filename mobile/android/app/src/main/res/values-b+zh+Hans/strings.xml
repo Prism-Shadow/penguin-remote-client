@@ -16,6 +16,7 @@
     <string name="finishing_login">正在完成登录</string>
     <string name="retrying_login">正在重试登录</string>
     <string name="connecting">正在连接</string>
+    <string name="connection_cancelled">已取消连接</string>
     <string name="login_failed">登录未完成，请重试。</string>
     <string name="login_timeout">登录页面加载超时，请重试。</string>
     <string name="unsupported_login">请使用 Penguin Go 登录页支持的手机号、邮箱或密码登录。</string>

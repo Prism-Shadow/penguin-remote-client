@@ -21,12 +21,13 @@ struct HarnessWebView: UIViewRepresentable {
 final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     enum Screen {
         case loading
+        case connectingHarness
         case signIn(LocalizedStringKey?)
         case loginProgress(LocalizedStringKey)
         case webLogin
         case harness
         case connectionOptions
-        case unavailable(title: LocalizedStringKey, detail: LocalizedStringKey)
+        case unavailable(title: LocalizedStringKey, detail: LocalizedStringKey?)
     }
 
     private enum Destination {
@@ -121,15 +122,17 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private var pendingNavigation: WKNavigation?
     private var mainFrameGeneration = 0
     private var requestingMicrophonePermission = false
-    private var loginPageTimeout: Task<Void, Never>?
+    private var pageTimeout: Task<Void, Never>?
     private var loginRetry: Task<Void, Never>?
     private var didRetryLogin = false
+    private var harnessRetry: Task<Void, Never>?
+    private var didRetryHarness = false
     private var popup: WKWebView?
     private var popupTimeout: Task<Void, Never>?
     private var gatewaySigningIn = false
     private var didOpenHarness = false
     private var started = false
-    private static let loginPageTimeoutSeconds: TimeInterval = 60
+    private static let pageTimeoutSeconds: TimeInterval = 60
     private static let connectionBridge = "PenguinRemoteConnection"
     private lazy var connectionMenuScript: String? = {
         #if SWIFT_PACKAGE
@@ -228,8 +231,8 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     private func startLogin() {
         sessionConfirmed = false
-        load(RemoteWebFlow.loginURL, destination: .signIn, timeoutInterval: Self.loginPageTimeoutSeconds)
-        waitForLoginPage(didRetryLogin ? "retrying_login" : "opening_login")
+        load(RemoteWebFlow.loginURL, destination: .signIn, timeoutInterval: Self.pageTimeoutSeconds)
+        waitForPage(.loginProgress(didRetryLogin ? "retrying_login" : "opening_login"))
     }
 
     // Start a new OAuth flow. Never replay a form submission or a single-use callback URL.
@@ -250,6 +253,12 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     func cancelSignIn() {
         unloadPage()
         screen = .signIn(nil)
+    }
+
+    func cancelHarnessConnection() {
+        guard case .connectingHarness = screen else { return }
+        unloadPage()
+        screen = .unavailable(title: "connection_cancelled", detail: nil)
     }
 
     func dismissHarnessKeyboard() {
@@ -407,13 +416,15 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func stop() {
+        harnessRetry?.cancel()
+        harnessRetry = nil
         loginRetry?.cancel()
         loginRetry = nil
         cancelNotificationReload()
         downloadBusy = false
         pendingLanguageSync = nil
         mainFrameGeneration &+= 1
-        stopWaitingForLoginPage()
+        stopWaitingForPage()
         closePopup()
         downloads.stop()
         focusZoom.reset()
@@ -455,7 +466,11 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             }
         }
         didOpenHarness = false
-        screen = .loading
+        if case .harness = destination {
+            waitForPage(.connectingHarness)
+        } else {
+            screen = .loading
+        }
         let request = URLRequest(url: url, timeoutInterval: timeoutInterval)
         switch destination {
         case .devices, .signIn:
@@ -487,25 +502,29 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         pendingNavigation = webView.load(request)
     }
 
-    private func waitForLoginPage(_ message: LocalizedStringKey) {
-        // A redirect can change the phase while the original timeout is still running.
-        screen = .loginProgress(message)
-        guard loginPageTimeout == nil else { return }
-        loginPageTimeout = Task { [weak self] in
+    private func waitForPage(_ progress: Screen) {
+        // Share one deadline across redirects. The current phase determines the error.
+        screen = progress
+        guard pageTimeout == nil else { return }
+        pageTimeout = Task { [weak self] in
             do {
-                try await Task.sleep(for: .seconds(Self.loginPageTimeoutSeconds))
+                try await Task.sleep(for: .seconds(Self.pageTimeoutSeconds))
             } catch {
                 return
             }
             guard let self, !Task.isCancelled else { return }
+            if case .connectingHarness = screen {
+                showConnectionFailure()
+                return
+            }
             if retryLoginOnce() { return }
             showLoginFailure(message: "login_timeout")
         }
     }
 
-    private func stopWaitingForLoginPage() {
-        loginPageTimeout?.cancel()
-        loginPageTimeout = nil
+    private func stopWaitingForPage() {
+        pageTimeout?.cancel()
+        pageTimeout = nil
     }
 
     private func readDevices(for navigation: WKNavigation) async {
@@ -563,6 +582,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 }
                 let page = notificationPage.flatMap { RemoteWebFlow.isSameOrigin($0, as: tunnel) ? $0 : nil }
                 if page == nil { notificationPage = nil }
+                didRetryHarness = false
                 load(page ?? tunnel, destination: .harness(tunnel))
             case 401:
                 sessionConfirmed = false
@@ -743,7 +763,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 return .cancel
             }
             if RemoteWebFlow.isLanding(url) || RemoteWebFlow.isLoginCallback(url) {
-                waitForLoginPage("finishing_login")
+                waitForPage(.loginProgress("finishing_login"))
             } else if RemoteWebFlow.isGo(url), url.path == "/", url.query == nil {
                 // Go can return to its home page after a duplicate callback.
                 if !retryLoginOnce() { showLoginFailure() }
@@ -754,15 +774,19 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             }
         case .harness(let target):
             if RemoteWebFlow.isSameOrigin(url, as: target) {
-                if gatewaySigningIn { waitForLoginPage("connecting") }
+                if gatewaySigningIn && !didOpenHarness && url.query == nil {
+                    gatewaySigningIn = false
+                    waitForPage(.connectingHarness)
+                } else if gatewaySigningIn {
+                    waitForPage(.loginProgress("connecting"))
+                }
             } else if RemoteWebFlow.isGatewayLogin(url, for: target) {
                 if !gatewaySigningIn {
-                    sessionConfirmed = false
                     gatewaySigningIn = true
-                    waitForLoginPage("connecting")
+                    waitForPage(.loginProgress("connecting"))
                 }
             } else if gatewaySigningIn && RemoteWebFlow.isLoginCallback(url) {
-                waitForLoginPage("connecting")
+                waitForPage(.loginProgress("connecting"))
             } else if gatewaySigningIn && RemoteWebFlow.isGo(url) && url.path == "/remote/access-denied" {
                 showAccessDenied()
                 return .cancel
@@ -785,6 +809,12 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private func responsePolicy(for response: WKNavigationResponse) -> WKNavigationResponsePolicy {
         guard response.isForMainFrame, let http = response.response as? HTTPURLResponse,
               http.statusCode >= 400 else { return .allow }
+        // The same origin also handles ?remote_code=... during gateway sign-in.
+        if case .harness(let target) = destination, !didOpenHarness,
+           let url = http.url, url.query == nil, RemoteWebFlow.isSameOrigin(url, as: target) {
+            if !retryHarnessOnce(target, failed: url, response: http) { showConnectionFailure() }
+            return .cancel
+        }
         if canShowLogin {
             if [408, 500, 502, 503, 504].contains(http.statusCode),
                http.value(forHTTPHeaderField: "Retry-After") == nil, retryLoginOnce() {
@@ -804,6 +834,26 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         return .cancel
     }
 
+    private func retryHarnessOnce(_ target: URL, failed: URL, response: HTTPURLResponse) -> Bool {
+        // Only reload the original page, never a redirect URL or one-time code.
+        let page = notificationPage ?? target
+        guard !didRetryHarness, [502, 503, 504].contains(response.statusCode),
+              response.value(forHTTPHeaderField: "Retry-After") == nil,
+              RemoteWebFlow.isSameOrigin(page, as: target), page.query == nil, failed.query == nil,
+              (page.path.isEmpty ? "/" : page.path) == (failed.path.isEmpty ? "/" : failed.path)
+        else { return false }
+        didRetryHarness = true
+        stop()
+        screen = .connectingHarness
+        harnessRetry = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.harnessRetry = nil
+            self.load(page, destination: .harness(target))
+        }
+        return true
+    }
+
     private var canShowLogin: Bool {
         switch destination {
         case .signIn: true
@@ -815,8 +865,9 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     @discardableResult
     private func showTrustedLoginPage(_ url: URL) -> Bool {
         guard canShowLogin, !RemoteWebFlow.isGo(url), RemoteWebFlow.isTrustedLoginPage(url) else { return false }
+        sessionConfirmed = false
         if case .webLogin = screen { return true }
-        stopWaitingForLoginPage()
+        stopWaitingForPage()
         screen = .webLogin
         return true
     }
@@ -853,7 +904,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         switch destination {
         case .devices, .signIn:
             if RemoteWebFlow.isLanding(url) {
-                stopWaitingForLoginPage()
+                stopWaitingForPage()
                 destination = .devices
                 pendingNavigation = navigation
                 screen = .loading
@@ -861,7 +912,7 @@ final class RemoteBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             }
         case .harness(let target):
             if RemoteWebFlow.isSameOrigin(url, as: target) {
-                stopWaitingForLoginPage()
+                stopWaitingForPage()
                 gatewaySigningIn = false
                 sessionConfirmed = true
                 didOpenHarness = true

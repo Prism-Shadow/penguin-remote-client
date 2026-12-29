@@ -17,6 +17,7 @@
 "finishing_login" = "正在完成登录";
 "retrying_login" = "正在重试登录";
 "connecting" = "正在连接";
+"connection_cancelled" = "已取消连接";
 "login_failed" = "登录未完成，请重试。";
 "login_timeout" = "登录页面加载超时，请重试。";
 "unsupported_login_title" = "无法在 App 内打开此登录方式";

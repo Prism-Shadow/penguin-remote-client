@@ -16,6 +16,7 @@
     <string name="finishing_login">Finishing sign-in…</string>
     <string name="retrying_login">Retrying sign-in…</string>
     <string name="connecting">Connecting…</string>
+    <string name="connection_cancelled">Connection cancelled</string>
     <string name="login_failed">Sign-in was not completed. Try again.</string>
     <string name="login_timeout">The sign-in page took too long to load. Try again.</string>
     <string name="unsupported_login">Use a phone number, email address, or password supported by the Penguin Go sign-in page.</string>
