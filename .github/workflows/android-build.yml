@@ -1,10 +1,10 @@
-name: Android unsigned release build
+name: Android release build
 
 on:
   workflow_dispatch:
     inputs:
       publish_android_release:
-        description: Publish the unsigned APK to GitHub Releases and OSS (main only)
+        description: Sign and publish the APK to GitHub Releases and OSS (main only)
         type: boolean
         default: false
       mirror_android_tag:
@@ -48,15 +48,20 @@ jobs:
           echo '::error::Android publication must be dispatched from main.'
           exit 1
 
-      - uses: actions/setup-java@v5
+      - &java
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Prepare Android SDK
+      - &android-sdk
+        name: Prepare Android SDK
         run: |
           if [[ ! -r "$ANDROID_HOME/platforms/android-35/android.jar" ||
-                ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]]; then
+                ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ||
+                ! -r "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" ||
+                ! -x "$ANDROID_HOME/build-tools/35.0.0/zipalign" ||
+                ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
               --install "platforms;android-35" "build-tools;35.0.0"
           fi
@@ -91,16 +96,69 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: penguin-remote-android-unsigned-${{ github.run_attempt }}
+          retention-days: 1
           path: |
             mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
             mobile/android/app/build/outputs/apk/release/output-metadata.json
           if-no-files-found: error
 
-  publish:
+  sign:
     needs: build
+    if: inputs.publish_android_release && github.ref == 'refs/heads/main' && inputs.mirror_android_tag == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    environment: android-signing
+    outputs:
+      apk_artifact_id: ${{ steps.upload_signed.outputs.artifact-id }}
+      apk_sha256: ${{ steps.digest.outputs.apk_sha256 }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - *java
+      - *android-sdk
+      - uses: actions/download-artifact@v5
+        with:
+          artifact-ids: ${{ needs.build.outputs.apk_artifact_id }}
+          path: ${{ runner.temp }}/android-apk
+          merge-multiple: true
+      - name: Check the unsigned APK from the build job
+        env:
+          APK_SHA256: ${{ needs.build.outputs.apk_sha256 }}
+        run: |
+          printf '%s  %s\n' "$APK_SHA256" "$RUNNER_TEMP/android-apk/app-release-unsigned.apk" | sha256sum --check --strict
+      - name: Sign and verify the release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: node scripts/android-release.mjs sign "$RUNNER_TEMP/android-apk"
+      - name: Calculate the signed APK checksum
+        id: digest
+        run: |
+          sha256=$(sha256sum "$RUNNER_TEMP/android-apk/app-release.apk")
+          printf 'apk_sha256=%s\n' "${sha256%% *}" >> "$GITHUB_OUTPUT"
+      - name: Upload signed APK and original Gradle metadata
+        id: upload_signed
+        uses: actions/upload-artifact@v4
+        with:
+          name: penguin-remote-android-signed-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/android-apk/app-release.apk
+            ${{ runner.temp }}/android-apk/output-metadata.json
+          if-no-files-found: error
+
+  publish:
+    needs: sign
     if: >-
       !cancelled() && inputs.publish_android_release && github.ref == 'refs/heads/main' &&
-      (needs.build.result == 'success' || inputs.mirror_android_tag != '')
+      (needs.sign.result == 'success' || inputs.mirror_android_tag != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
@@ -127,21 +185,23 @@ jobs:
           node-version: "24"
       - name: Validate Android configuration before creating a tag
         run: node scripts/android-oss.mjs check
+      - *java
+      - *android-sdk
 
       - name: Download the verified APK from this run
         if: inputs.mirror_android_tag == ''
         uses: actions/download-artifact@v5
         with:
-          artifact-ids: ${{ needs.build.outputs.apk_artifact_id }}
+          artifact-ids: ${{ needs.sign.outputs.apk_artifact_id }}
           path: ${{ runner.temp }}/android-apk
           merge-multiple: true
 
-      - name: Check the downloaded APK against the build checksum
+      - name: Check the downloaded APK against the signed checksum
         if: inputs.mirror_android_tag == ''
         env:
-          APK_SHA256: ${{ needs.build.outputs.apk_sha256 }}
+          APK_SHA256: ${{ needs.sign.outputs.apk_sha256 }}
         run: |
-          apk="$RUNNER_TEMP/android-apk/app-release-unsigned.apk"
+          apk="$RUNNER_TEMP/android-apk/app-release.apk"
           printf '%s  %s\n' "$APK_SHA256" "$apk" | sha256sum --check --strict
 
       - name: Publish or reuse the Android Release
@@ -187,6 +247,8 @@ jobs:
           node-version: "24"
       - name: Validate Android tag and bucket configuration
         run: node scripts/android-oss.mjs check "$RELEASE_TAG"
+      - *java
+      - *android-sdk
 
       - name: Install checksum-pinned ossutil
         run: |

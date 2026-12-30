@@ -442,24 +442,38 @@ schema 2 Android pointer from OSS with GitHub fallback and checks the size,
 SHA-256, package ID, version and current signing certificates before requesting
 installation. The user grants installation access and confirms the update in
 the system installer. Use the same release signing key for every production
-APK and generate release metadata from the final signed bytes. The unsigned
-test workflow below cannot produce installable production updates. Do not
-publish its outputs as upgrades for signed clients.
+APK and generate release metadata from the final signed bytes.
 
-## Android unsigned releases
+## Android signed releases
 
-Manually dispatch **Android unsigned release build** (`android-build.yml`).
-The default builds and verifies the release APK and AAB archives. Publication requires
-`main` and explicit `publish_android_release=true`. Leave `mirror_android_tag` empty
-for a new build. Only the unsigned APK is distributed. The Actions artifact (APK
-and Gradle output metadata) expires under the repository retention policy. Use the
-versioned GitHub Release asset for long-lived downloads. A build-only run has
-no public download link.
+Create the GitHub Actions environment `android-signing` and restrict deployments
+to the `main` branch. Set these four environment secrets from the signing backup.
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | Single-line Base64 of the binary `android-release.keystore.p12` inside the ZIP |
+| `ANDROID_STORE_PASSWORD` | `storePassword` from `keystore.properties` |
+| `ANDROID_KEY_ALIAS` | `keyAlias` from the same file |
+| `ANDROID_KEY_PASSWORD` | `keyPassword` from the same file |
+
+Keep a secure offline backup of the key and passwords. Keep them out of source
+control, logs and artifacts. The public certificate SHA-256 is pinned in
+`scripts/android-signing.mjs`. Plan and test migration before the certificate
+expires on 2036-12-27. Replacing the key alone breaks in-place updates.
+
+Manually dispatch **Android release build** (`android-build.yml`). By default,
+it runs tests and builds the unsigned APK and AAB without signing secrets or a public
+download. For a new release select `main`, set `publish_android_release=true`
+and leave `mirror_android_tag` empty. Only the signing job uses `android-signing`.
+It checks the build checksum and APK alignment, signs with `apksigner` and
+verifies the signer, package ID, release version and non-debuggable flag.
+Only the signed APK is distributed. Use the versioned GitHub Release asset
+for long-lived downloads.
 
 Change `versionName` (stable X.Y.Z) and increase the positive integer `versionCode`
 in `mobile/android/app/build.gradle.kts` for a new version. Both values come from
-the release APK's `output-metadata.json`. The publisher checks the downloaded
-artifact against the build SHA-256, creates a lightweight `android-v<versionName>`
+Gradle's original `output-metadata.json`. The publisher checks the signed APK's
+SHA-256, signature and package metadata, creates a lightweight `android-v<versionName>`
 tag at the workflow SHA, uploads a draft, checks asset sizes and GitHub SHA-256
 digests, then publishes with `--latest=false`. It checks that `/releases/latest`
 identifies a desktop release before and after publication. Only `desktop-v*` tags
@@ -474,7 +488,11 @@ source of both latest pointers. It records `schemaVersion`,
 `githubApkUrl` is the exact GitHub Release asset's `browser_download_url`.
 Both locations serve the same APK. The publisher checks the repository, exact
 tag and APK filename before using the URL in queries and the workflow summary.
-The APK is unsigned. The original `android-v0.1.0` asset retains its
+The OSS job verifies the downloaded APK again before writing any objects.
+Unsigned versions 0.1.0 through 0.1.2 can only be restored as archives with
+their original SHA-256 digests. Restoration verifies existing latest pointers
+on GitHub and OSS and never creates or replaces either pointer.
+The original `android-v0.1.0` asset retains its
 `-unsigned.apk` suffix so that its published URL and checksum file remain valid.
 The immutable schema 1 manifests for 0.1.0 and 0.1.1 keep their original GitHub
 `apkUrl` on lookup and recovery. Mirroring an old tag never rewrites its links.
@@ -583,8 +601,8 @@ pointer is allowed. A withdrawn release or conflicting metadata fails the job
 and leaves the pointers in place for investigation.
 
 If the Release succeeds but a latest pointer or the OSS mirror fails, dispatch the same workflow on main with
-`publish_android_release=true` and `mirror_android_tag=android-v0.1.0` (substitute
-the original tag). This skips Gradle and Release writes. The publish job verifies
+`publish_android_release=true` and `mirror_android_tag=android-v0.1.3` (substitute
+the original tag). This skips Gradle, signing and Release writes. The publish job verifies
 the existing Release. The mirror verifies the requested tag and the index job
 repairs the GitHub pointer only after OSS verifies the latest release. For a
 historical backfill, retry the current tag separately to repair latest pointers.
@@ -595,7 +613,7 @@ Use this path for historical backfill and superseded pending jobs too. Supplying
 a mirror tag on another ref or without enabling publication fails the workflow
 with an input error.
 
-Run `pnpm --dir desktop test test/android-release.test.mjs` for offline fixtures.
+Run `pnpm --dir desktop test test/android-release.test.mjs test/android-signing.test.mjs` for offline fixtures.
 Before rollout, verify the public raw GitHub pointer, anonymous APK downloads,
 OSS JSON caching, tag and branch rules, RAM access and both desktop latest pointers
 with an authorized production run.

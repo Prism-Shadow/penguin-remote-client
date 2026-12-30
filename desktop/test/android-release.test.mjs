@@ -7,6 +7,21 @@ import path from "node:path";
 import yaml from "yaml";
 import { androidGithub, buildVersion, highestPublished, latestAndroid, publishAndroid, syncAndroidLatest } from "../../scripts/android-release.mjs";
 import { androidConfig, mirrorAndroid } from "../../scripts/android-oss.mjs";
+import { verifyAndroidApk } from "../../scripts/android-signing.mjs";
+
+// Release fixtures contain synthetic APK bytes. Exercise the signer separately.
+vi.mock("../../scripts/android-signing.mjs", () => ({ verifyAndroidApk: vi.fn() }));
+
+// Exercise the real archive allowlist without checking the original APK into Git.
+vi.mock("node:crypto", async importOriginal => {
+  const crypto = await importOriginal();
+  return { ...crypto, hash(algorithm, bytes, ...options) {
+    if (algorithm === "sha256" && Buffer.isBuffer(bytes) && bytes.equals(Buffer.from("unsigned-0.1.1"))) {
+      return "246ca49ffb48a7f8be1b2c14df055e4275db8882b2eb34c322d3fecbfb8beb8b";
+    }
+    return crypto.hash(algorithm, bytes, ...options);
+  } };
+});
 
 const repository = "owner/client";
 const source = "a".repeat(40);
@@ -63,7 +78,8 @@ function fixture() {
   };
   function stage(versionCode = 1, versionName = "0.1.0", commit = source, content = "apk") {
     const dir = temp();
-    fs.writeFileSync(path.join(dir, "app-release-unsigned.apk"), content);
+    fs.writeFileSync(path.join(dir, "app-release.apk"), content);
+    fs.writeFileSync(path.join(dir, "app-release-unsigned.apk"), "unsigned input");
     fs.writeFileSync(path.join(dir, "output-metadata.json"), JSON.stringify({
       variantName: "release", elements: [{ versionName, versionCode, outputFile: "app-release-unsigned.apk" }],
     }));
@@ -102,10 +118,31 @@ describe("Android workflow boundaries", () => {
     const android = workflow("android-build");
     expect(Object.keys(android.on)).toEqual(["workflow_dispatch"]);
     expect(android.on.workflow_dispatch.inputs.publish_android_release.default).toBe(false);
-    const { build, publish, index, "upload-oss": mirror } = android.jobs;
+    const { build, sign, publish, index, "upload-oss": mirror } = android.jobs;
     expect(build.permissions).toEqual({ contents: "read" });
     expect(build.steps.some(step => step.run?.includes(":app:assembleRelease :app:bundleRelease"))).toBe(true);
     expect(build.steps.some(step => step.run?.includes("unzip -tq"))).toBe(true);
+    expect(sign.needs).toBe("build");
+    expect(sign.if).toBe("inputs.publish_android_release && github.ref == 'refs/heads/main' && inputs.mirror_android_tag == ''");
+    expect(sign.permissions).toEqual({ contents: "read" });
+    expect(sign.environment).toBe("android-signing");
+    const secretSteps = Object.values(android.jobs).flatMap(job => job.steps)
+      .filter(step => JSON.stringify(step).includes("secrets.ANDROID_"));
+    expect(secretSteps).toHaveLength(1);
+    expect(sign.steps).toContain(secretSteps[0]);
+    expect(secretSteps[0].run).toContain("android-release.mjs sign");
+    expect(Object.keys(secretSteps[0].env).sort()).toEqual([
+      "ANDROID_KEYSTORE_BASE64", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD", "ANDROID_STORE_PASSWORD",
+    ]);
+    expect(sign.steps.find(s => s.env?.APK_SHA256).env.APK_SHA256).toContain("needs.build.outputs.apk_sha256");
+    expect(sign.steps.at(-1).with.path.trim().split("\n")).toEqual([
+      "${{ runner.temp }}/android-apk/app-release.apk", "${{ runner.temp }}/android-apk/output-metadata.json",
+    ]);
+    expect(publish.needs).toBe("sign");
+    expect(publish.if).toContain("needs.sign.result == 'success'");
+    expect(publish.steps.find(s => s.uses?.includes("download-artifact")).with["artifact-ids"])
+      .toContain("needs.sign.outputs.apk_artifact_id");
+    expect(publish.steps.find(s => s.env?.APK_SHA256).env.APK_SHA256).toContain("needs.sign.outputs.apk_sha256");
     expect(publish.permissions).toEqual({ contents: "write" });
     expect(mirror.permissions).toEqual({ contents: "read", "id-token": "write" });
     for (const job of [publish, mirror, index]) {
@@ -149,6 +186,26 @@ describe("Android workflow boundaries", () => {
       [{ ...output, outputFile: "another.apk" }]]) {
       expect(() => buildVersion({ variantName: "release", elements })).toThrow();
     }
+  });
+
+  it("stops before creating any tag or OSS object if release signature verification fails", async () => {
+    const { stage, tags, mirror, oss } = fixture();
+    verifyAndroidApk.mockImplementationOnce(() => { throw new Error("wrong signer"); });
+    await expect(stage(4, "0.1.3")).rejects.toThrow("wrong signer");
+    expect(tags.size).toBe(0);
+    const m = await stage(4, "0.1.3");
+    verifyAndroidApk.mockImplementationOnce(() => { throw new Error("wrong signer"); });
+    await expect(mirror(m.tag)).rejects.toThrow("wrong signer");
+    expect(oss.put).not.toHaveBeenCalled();
+  });
+
+  it("publishes the signed bytes even if the unsigned input is still present", async () => {
+    const { gh, stage } = fixture();
+    const signed = Buffer.from("verified signed APK");
+    const manifest = await stage(4, "0.1.3", source, signed);
+    expect(gh.release(manifest.tag).files.get(manifest.apkFile)).toEqual(signed);
+    expect(manifest.sha256).toBe(hash("sha256", signed));
+    expect(manifest.size).toBe(signed.length);
   });
 });
 
@@ -584,6 +641,38 @@ describe("Android latest on GitHub", () => {
 });
 
 describe("Android OSS mirror", () => {
+  it.each(["missing", "valid", "bad GitHub", "bad OSS"])(
+    "restores an allowlisted unsigned archive without bypassing pointer checks (%s)", async state => {
+      const { gh, stage, publish, mirror, objects, oss } = fixture();
+      if (state === "valid" || state === "bad GitHub") {
+        const old = await publish();
+        objects.set(pointer, gh.release(old.tag).files.get("release-manifest.json"));
+        if (state === "bad GitHub") {
+          gh.pointer = () => Buffer.from(objects.get(pointer).toString().replace(source, "b".repeat(40)));
+        }
+      }
+      const m = await stage(2, "0.1.1", source, "unsigned-0.1.1");
+      if (state === "bad OSS") {
+        await publish(3, "0.1.2");
+        objects.set(pointer, Buffer.from("{}"));
+      }
+      const before = objects.get(pointer);
+      gh.writePointer.mockClear();
+      verifyAndroidApk.mockClear();
+      if (state === "bad GitHub") {
+        await expect(mirror(m.tag)).rejects.toThrow(/Conflicting release manifest/);
+      } else if (state === "bad OSS") {
+        await expect(mirror(m.tag)).rejects.toThrow(/Missing Android tag/);
+      } else {
+        expect((await mirror(m.tag)).updated).toBe(false);
+      }
+      expect(verifyAndroidApk).not.toHaveBeenCalled();
+      expect(objects.get(`releases/android/${m.tag}/${m.apkFile}`)).toEqual(Buffer.from("unsigned-0.1.1"));
+      expect(oss.put.mock.calls.some(([key]) => key === pointer)).toBe(false);
+      expect(objects.get(pointer)).toEqual(before);
+      expect(gh.writePointer).not.toHaveBeenCalled();
+    });
+
   it("gates both latest files on public verification and supports tag-only repair", async () => {
     const { gh, publish, stage, mirror, objects, get, oss } = fixture();
     const first = await publish();

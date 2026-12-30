@@ -4,6 +4,7 @@ import { hash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { command, githubClient } from "./oss-release-tools.mjs";
+import { signAndroidApk, verifyAndroidApk } from "./android-signing.mjs";
 
 const manifestFile = "release-manifest.json";
 const latestBranch = "android-latest";
@@ -263,7 +264,7 @@ export function androidGithub(repository = process.env.GITHUB_REPOSITORY, run = 
     },
     draft(tag, sha) {
       run("gh", ["release", "create", tag, "--repo", repository, "--target", sha, "--verify-tag",
-        "--draft", "--latest=false", "--title", "Android " + tag.slice(9), "--notes", "Unsigned APK. Verify against SHA256SUMS.txt."]);
+        "--draft", "--latest=false", "--title", "Android " + tag.slice(9), "--notes", "Signed APK. Verify against SHA256SUMS.txt."]);
     },
     upload(tag, file) { run("gh", ["release", "upload", tag, file, "--repo", repository]); },
     publish(tag) { run("gh", ["release", "edit", tag, "--repo", repository, "--draft=false", "--latest=false"]); },
@@ -308,10 +309,16 @@ function resumeDraft(gh, existing, files, tag, sourceCommit) {
   return uploaded;
 }
 
+function releaseVersion(directory) {
+  return buildVersion(JSON.parse(fs.readFileSync(path.join(directory, "output-metadata.json"), "utf8")));
+}
+
 export async function publishAndroid(gh, directory, sourceCommit) {
-  const apk = fs.readFileSync(path.join(directory, "app-release-unsigned.apk"));
-  const metadata = JSON.parse(fs.readFileSync(path.join(directory, "output-metadata.json"), "utf8"));
-  const m = manifestFor(gh.repository, buildVersion(metadata), sourceCommit, apk);
+  const file = path.join(directory, "app-release.apk");
+  const version = releaseVersion(directory);
+  verifyAndroidApk(file, version);
+  const apk = fs.readFileSync(file);
+  const m = manifestFor(gh.repository, version, sourceCommit, apk);
   const { tag } = m;
   validateManifest(m, tag, gh.repository);
   const files = new Map([[m.apkFile, apk], [manifestFile, jsonBytes(m)], [checksumFile, sums(m)]]);
@@ -411,6 +418,8 @@ if (import.meta.main) {
   if (mode === "latest") {
     const latest = latestAndroid(androidGithub(argument || "Prism-Shadow/penguin-remote-client"));
     console.log(JSON.stringify(latest, null, 2));
+  } else if (mode === "sign" && process.env.GITHUB_REF === "refs/heads/main") {
+    signAndroidApk(argument, releaseVersion(argument));
   } else if (["publish", "reuse"].includes(mode) && process.env.GITHUB_REF === "refs/heads/main") {
     const gh = androidGithub();
     const manifest = mode === "reuse" ? readRelease(gh, gh.release(validateTag(argument)))
@@ -418,5 +427,5 @@ if (import.meta.main) {
     if (mode === "reuse" && manifest.tag !== argument) throw new Error("Unexpected Android release tag");
     fs.appendFileSync(process.env.GITHUB_OUTPUT, "tag=" + manifest.tag + "\n");
     console.log(manifest);
-  } else throw new Error("Expected latest [owner/repo], publish <directory> or reuse <tag> on main");
+  } else throw new Error("Expected latest [owner/repo], sign <directory>, publish <directory> or reuse <tag> on main");
 }
