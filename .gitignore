@@ -9,7 +9,7 @@
 !.env.example
 /*.pem
 /*.key
-/*.p12
+*.p12
 /*.pfx
 /certs/
 /remote.dev.json
@@ -22,3 +22,7 @@
 /desktop/out/
 
 /mobile/android/app/google-services.json
+*.keystore
+*.jks
+keystore.properties
+android.zip

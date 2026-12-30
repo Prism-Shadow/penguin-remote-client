@@ -5,6 +5,14 @@ import path from "node:path";
 import { androidGithub, androidLatestUrl, androidOrigin, androidPrefix, highestPublished, jsonBytes,
   latestAndroid, readRelease, syncAndroidLatest, validateManifest, validateTag, verifyPublishedPointer } from "./android-release.mjs";
 import { ossClient, ossConfig, sameBytes } from "./oss-release-tools.mjs";
+import { verifyAndroidApk } from "./android-signing.mjs";
+
+// Only these immutable, pre-signing releases may be restored as historical archives.
+const unsignedArchives = new Map([
+  ["android-v0.1.0", "8d9858638390741171f74240d8aa3813ff72d8dfb623203f5b3de44681305cb2"],
+  ["android-v0.1.1", "246ca49ffb48a7f8be1b2c14df055e4275db8882b2eb34c322d3fecbfb8beb8b"],
+  ["android-v0.1.2", "efc03d06b0ba3130b423360486f4e003c1c48fa419f8e19fe1ab5a8c47eea4ed"],
+]);
 
 const pointer = androidPrefix + "/latest.json";
 
@@ -50,6 +58,8 @@ export async function mirrorAndroid({ gh, oss, tag, directory, get = publicGet }
   gh.download(tag, directory);
   const apk = fs.readFileSync(path.join(directory, m.apkFile));
   if (apk.length !== m.size || hash("sha256", apk) !== m.sha256) throw new Error("Downloaded GitHub APK mismatch");
+  const historical = unsignedArchives.get(tag) === m.sha256;
+  if (!historical) verifyAndroidApk(path.join(directory, m.apkFile), m);
   const bytes = jsonBytes(m);
   sameBytes(fs.readFileSync(path.join(directory, "release-manifest.json")), bytes, "GitHub manifest");
   sameBytes(fs.readFileSync(path.join(directory, "SHA256SUMS.txt")), Buffer.from(`${m.sha256}  ${m.apkFile}\n`), "GitHub checksum");
@@ -83,7 +93,8 @@ export async function mirrorAndroid({ gh, oss, tag, directory, get = publicGet }
     if (!parsed?.tag) throw new Error("Missing Android tag in " + pointer);
     current = validateManifest(parsed, parsed.tag, gh.repository);
   }
-  const skip = githubAhead || current?.versionCode > m.versionCode;
+  // Unsigned archives must validate retained pointers even when no newer release exists.
+  const skip = historical || githubAhead || current?.versionCode > m.versionCode;
   // A skipped mirror also skips the index job, so a lagging GitHub pointer survives.
   if (skip && branch && branch.versionCode < latest.versionCode) {
     verifyPublishedPointer(gh, branch);
@@ -126,7 +137,7 @@ if (import.meta.main) {
       const result = await mirrorAndroid({ gh: androidGithub(), oss: ossClient(config, scratch), tag, directory: scratch });
       const { apkUrl, githubApkUrl, sha256 } = result.manifest;
       fs.appendFileSync(process.env.GITHUB_OUTPUT, "updated=" + result.updated + "\n");
-      const links = githubApkUrl ? `[Unsigned APK on OSS](${apkUrl}) · [GitHub](${githubApkUrl})` : `[Unsigned APK on GitHub](${apkUrl})`;
+      const links = githubApkUrl ? `[APK on OSS](${apkUrl}) · [GitHub](${githubApkUrl})` : `[APK on GitHub](${apkUrl})`;
       fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
         `### ${tag}\n\n${links}\n\nSHA-256: \`${sha256}\`\n\nAndroid OSS latest verified: ${result.updated}\n`);
     } finally {
