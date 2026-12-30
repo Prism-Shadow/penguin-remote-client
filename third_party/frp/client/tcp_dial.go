@@ -23,6 +23,21 @@ import (
 	netpkg "github.com/fatedier/frp/pkg/util/net"
 )
 
+// The SOCKS dialer combines two stages. Its forward dialer sees only the
+// underlying TCP connection, before any SOCKS greeting or authentication.
+type socksForwardDialer struct {
+	*net.Dialer
+	connectedAt time.Time
+}
+
+func (d *socksForwardDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := d.Dialer.DialContext(ctx, network, address)
+	if err == nil {
+		d.connectedAt = time.Now()
+	}
+	return conn, err
+}
+
 // One deadline covers resolution, TCP, proxy negotiation and explicit TLS.
 // The connector retains the session context, never the temporary dial context.
 func (c *defaultConnectorImpl) dialTCP(config *tls.Config, kind, addr string, auth *libnet.ProxyAuth) (_ net.Conn, result error) {
@@ -46,11 +61,19 @@ func (c *defaultConnectorImpl) dialTCP(config *tls.Config, kind, addr string, au
 		if auth != nil {
 			creds = &proxy.Auth{User: auth.Username, Password: auth.Passwd}
 		}
-		d, e := proxy.SOCKS5("tcp", addr, creds, dialer)
+		forward := &socksForwardDialer{Dialer: dialer}
+		d, e := proxy.SOCKS5("tcp", addr, creds, forward)
 		if e != nil {
 			return nil, &stageError{"proxy", e}
 		}
 		raw, err = d.(proxy.ContextDialer).DialContext(ctx, "tcp", target)
+		if !forward.connectedAt.IsZero() {
+			trace.emit("stage_completed", "dial", nil, forward.connectedAt.Sub(start))
+			if err != nil {
+				return nil, &stageError{"proxy", err}
+			}
+			trace.emit("stage_completed", "proxy", nil, time.Since(forward.connectedAt))
+		}
 	} else {
 		if kind == "" {
 			addr = target
@@ -58,9 +81,14 @@ func (c *defaultConnectorImpl) dialTCP(config *tls.Config, kind, addr string, au
 		raw, err = dialer.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
+		if kind != "" {
+			return nil, &stageError{"proxy_dial", err}
+		}
 		return nil, &stageError{"dial", err}
 	}
-	trace.emit("stage_completed", "dial", nil, time.Since(start))
+	if kind != "socks5" {
+		trace.emit("stage_completed", "dial", nil, time.Since(start))
+	}
 	success := false
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	defer func() {

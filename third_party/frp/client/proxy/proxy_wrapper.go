@@ -267,7 +267,7 @@ func (pw *Wrapper) statusFailedCallback() {
 	xl.Infof("health check failed")
 }
 
-func (pw *Wrapper) InWorkConn(workConn net.Conn, m *msg.StartWorkConn) {
+func (pw *Wrapper) InWorkConn(workConn net.Conn, m *msg.StartWorkConn) bool {
 	xl := pw.xl
 	pw.mu.RLock()
 	pxy := pw.pxy
@@ -276,9 +276,10 @@ func (pw *Wrapper) InWorkConn(workConn net.Conn, m *msg.StartWorkConn) {
 	if pxy != nil && running {
 		xl.Debugf("start a new work connection, localAddr: %s remoteAddr: %s", workConn.LocalAddr().String(), workConn.RemoteAddr().String())
 		go pxy.InWorkConn(workConn, m)
-	} else {
-		workConn.Close()
+		return true
 	}
+	workConn.Close()
+	return false
 }
 
 func (pw *Wrapper) GetStatus() *WorkingStatus {

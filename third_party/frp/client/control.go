@@ -75,6 +75,7 @@ type Control struct {
 	doneCh           chan struct{}
 	cancel           context.CancelFunc
 	workLifetime     context.Context
+	workHealth       workHealth
 	closing          atomic.Bool
 	closeOnce        sync.Once
 	pending          sync.WaitGroup
@@ -146,10 +147,11 @@ func (ctl *Control) SetInWorkConnCallback(cb func(*v1.ProxyBaseConfig, net.Conn,
 
 func (ctl *Control) handleReqWorkConn(_ msg.Message) {
 	started := time.Now()
+	work := workSequence.Add(1)
 	var trace *attemptTrace
 	if ctl.trace != nil {
 		t := *ctl.trace
-		t.work = workSequence.Add(1)
+		t.work = work
 		trace = &t
 	}
 	trace.emit("work_requested", "", nil, 0)
@@ -162,9 +164,7 @@ func (ctl *Control) handleReqWorkConn(_ msg.Message) {
 		workConn, err = ctl.connectServer()
 	}
 	if err != nil {
-		if ctl.ctx.Err() == nil {
-			trace.emit("work_failed", failureStage(err, "dial"), err, time.Since(started))
-		}
+		ctl.workFailed(work, trace, started, failureStage(err, "dial"), err)
 		return
 	}
 	tracked := &trackedWorkConn{Conn: workConn.Conn, trace: trace, started: started}
@@ -172,9 +172,7 @@ func (ctl *Control) handleReqWorkConn(_ msg.Message) {
 	closeSocket := func() { _ = tracked.Conn.Close() }
 	tracked.stop = context.AfterFunc(ctl.ctx, closeSocket)
 	fail := func(stage string, err error) {
-		if ctl.ctx.Err() == nil {
-			trace.emit("work_failed", stage, err, time.Since(started))
-		}
+		ctl.workFailed(work, trace, started, stage, err)
 		workConn.Close()
 	}
 	if err = workConn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
@@ -235,9 +233,10 @@ func (ctl *Control) handleReqWorkConn(_ msg.Message) {
 			return
 		}
 	}
-	trace.emit("work_established", "", nil, time.Since(started))
 	startMsg.ProxyName = naming.StripUserPrefix(ctl.sessionCtx.Common.User, startMsg.ProxyName)
-	ctl.pm.HandleWorkConn(startMsg.ProxyName, workConn, &startMsg)
+	if ctl.pm.HandleWorkConn(startMsg.ProxyName, workConn, &startMsg) {
+		ctl.workEstablished(work, trace, started)
+	}
 }
 
 type trackedWorkConn struct {

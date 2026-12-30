@@ -1,3 +1,7 @@
+// Modified by Penguin Remote contributors in 2026. See REMOTE_CHANGES.md.
+// Copyright 2026 Prism Shadow and Penguin Remote contributors
+// SPDX-License-Identifier: Apache-2.0
+
 // Copyright 2023 The frp Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -95,15 +99,15 @@ func (pm *Manager) Close() {
 	pm.proxies = make(map[string]*Wrapper)
 }
 
-func (pm *Manager) HandleWorkConn(name string, workConn net.Conn, m *msg.StartWorkConn) {
+func (pm *Manager) HandleWorkConn(name string, workConn net.Conn, m *msg.StartWorkConn) bool {
 	pm.mu.RLock()
 	pw, ok := pm.proxies[name]
 	pm.mu.RUnlock()
 	if ok {
-		pw.InWorkConn(workConn, m)
-	} else {
-		workConn.Close()
+		return pw.InWorkConn(workConn, m)
 	}
+	workConn.Close()
+	return false
 }
 
 func (pm *Manager) HandleEvent(payload any) error {

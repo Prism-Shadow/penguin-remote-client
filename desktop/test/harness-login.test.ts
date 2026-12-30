@@ -43,6 +43,51 @@ function renderer() {
   };
 }
 
+describe("work connection health", () => {
+  it.each(["zh", "en"])("shows degradation and recovery without changing intent in %s", language => {
+    const ui = renderer();
+    const connected = language === "zh" ? "已连接" : "Connected";
+    const unstable = language === "zh" ? "连接不稳定" : "Unstable connection";
+    const notice = language === "zh" ? "远程访问暂时异常，正在尝试恢复。" :
+      "Remote access is temporarily disrupted. Trying to restore access.";
+    for (const dataPlaneStatus of ["unknown", "degraded", "healthy"]) {
+      ui.render({ dataPlaneStatus }, language);
+      const degraded = dataPlaneStatus === "degraded";
+      for (const id of ["runnerMetric", "runnerStatus", "switchLabel", "serviceState"]) {
+        expect(ui.element(id).textContent).toBe(degraded ? unstable : connected);
+      }
+      expect(ui.element("serviceDot").classes.has("online")).toBe(!degraded);
+      expect(ui.element("serviceDot").classes.has("degraded")).toBe(degraded);
+      expect(ui.element("remoteToggle").checked).toBe(true);
+      expect(ui.element("remoteToggle").disabled).toBe(false);
+      expect(ui.element("lastError").textContent).toBe(degraded ? notice : "");
+      expect(ui.element("lastError").classes.has("visible")).toBe(degraded);
+    }
+  });
+
+  it("preserves explicit errors and other lifecycle states", () => {
+    const ui = renderer();
+    for (const lastError of ["device_revoked", "grant_superseded", "subscription_expired", "harness_authorization_failed", "harness_unavailable", "cancel_pending"]) {
+      ui.render({ lastError });
+      const message = ui.element("lastError").textContent;
+      expect(message).not.toBe("");
+      ui.render({ lastError, dataPlaneStatus: "degraded" });
+      expect(ui.element("lastError").textContent).toBe(message);
+    }
+    for (const [connectionStatus, expected] of Object.entries({
+      reconnecting: "正在重连", connecting: "正在连接", proxy_wait: "正在接管", restoring_grant: "正在恢复连接授权",
+    })) {
+      ui.render({ connectionStatus, dataPlaneStatus: "degraded" });
+      expect(ui.element("serviceState").textContent).toBe(expected);
+      expect(ui.element("lastError").textContent).not.toContain("远程访问暂时异常");
+    }
+    ui.render({ desired: false, runnerStatus: "stopped", connectionStatus: "idle", dataPlaneStatus: "degraded" });
+    expect(ui.element("remoteToggle").checked).toBe(false);
+    expect(ui.element("lastError").classes.has("visible")).toBe(false);
+    expect(ui.element("serviceDot").classes.has("degraded")).toBe(false);
+  });
+});
+
 describe("Harness login compatibility status", () => {
   it.each(["zh", "en"])("shows manual sign-in as a healthy connection in %s", language => {
     const ui = renderer();

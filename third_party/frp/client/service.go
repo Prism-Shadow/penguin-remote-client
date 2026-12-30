@@ -484,13 +484,24 @@ func (svr *Service) stop() {
 }
 
 func (svr *Service) getProxyStatus(name string) (*proxy.WorkingStatus, bool) {
+	status, ok, _ := svr.ProxyHealth(name)
+	return status, ok
+}
+
+// ProxyHealth reads both planes from the same control generation.
+func (svr *Service) ProxyHealth(name string) (*proxy.WorkingStatus, bool, DataPlaneHealth) {
 	svr.ctlMu.RLock()
 	defer svr.ctlMu.RUnlock()
 	ctl := svr.ctl
-	if ctl == nil || !ctl.healthy() {
-		return nil, false
+	if ctl == nil || ctl.closing.Load() || ctl.ctx.Err() != nil {
+		return nil, false, DataPlaneHealth{Status: "unknown"}
 	}
-	return ctl.pm.GetProxyStatus(name)
+	status, ok := ctl.pm.GetProxyStatus(name)
+	health := ctl.workHealth.snapshot()
+	if !ctl.healthy() {
+		return nil, false, DataPlaneHealth{Status: "unknown"}
+	}
+	return status, ok, health
 }
 
 func (svr *Service) getVisitorCfg(name string) (v1.VisitorConfigurer, bool) {

@@ -49,6 +49,7 @@ func (r *Runner) observe(e client.TunnelEvent) {
 	event := diagnosticEvent{
 		Time: time.Now().UTC().Format(time.RFC3339Nano), Event: e.Event,
 		Attempt: e.Attempt, Work: e.Work, Connection: e.Connection, Retry: e.Retry,
+		WorkFailures: e.WorkFailures, Transition: e.Transition,
 		Stage: e.Stage, Reason: e.Reason, DurationMs: &ms,
 		ScheduledAgeMs: e.ScheduledAge, WrittenAgeMs: e.WrittenAge,
 	}
@@ -65,6 +66,8 @@ type diagnosticEvent struct {
 	WrittenAgeMs             *int64 `json:"pingWrittenAgeMs,omitempty"`
 	Attempt                  uint64 `json:"attempt,omitempty"`
 	Work                     uint64 `json:"work,omitempty"`
+	WorkFailures             int    `json:"consecutiveWorkFailures,omitempty"`
+	Transition               uint64 `json:"dataPlaneSequence,omitempty"`
 	Stage                    string `json:"stage,omitempty"`
 	Retry                    int    `json:"retry,omitempty"`
 	PongAgeMs                *int64 `json:"pongAgeMs,omitempty"`

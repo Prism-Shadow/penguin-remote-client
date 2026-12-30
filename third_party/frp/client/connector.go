@@ -84,7 +84,7 @@ func (c *messageConnector) connect(connector Connector) (*msg.Conn, error) {
 	}
 	if err = wire.WriteMagicIfV2(conn, c.wireProtocol); err != nil {
 		conn.Close()
-		return nil, err
+		return nil, &stageError{"write", err}
 	}
 	return msg.NewConn(conn, msg.NewReadWriter(conn, c.wireProtocol)), nil
 }
@@ -233,14 +233,14 @@ func (c *defaultConnectorImpl) realConnect() (net.Conn, error) {
 			sn)
 		if err != nil {
 			xl.Warnf("fail to build tls configuration, err: %v", err)
-			return nil, err
+			return nil, &stageError{"config", err}
 		}
 	}
 
 	proxyType, addr, auth, err := libnet.ParseProxyURL(c.cfg.Transport.ProxyURL)
 	if err != nil {
 		xl.Errorf("fail to parse proxy url")
-		return nil, err
+		return nil, &stageError{"config", err}
 	}
 	if c.cfg.Transport.ProxyAuthPassword != "" {
 		auth = &libnet.ProxyAuth{Username: "remote", Passwd: c.cfg.Transport.ProxyAuthPassword}

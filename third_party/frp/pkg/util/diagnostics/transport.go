@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,19 @@ import (
 func Reason(err error) string {
 	if err == nil {
 		return ""
+	}
+	// Winsock reports WSA codes, distinct from Go's POSIX errno values.
+	if runtime.GOOS == "windows" {
+		const (
+			wsaConnReset   = syscall.Errno(10054)
+			wsaConnRefused = syscall.Errno(10061)
+		)
+		switch {
+		case errors.Is(err, wsaConnReset):
+			return "connection_reset"
+		case errors.Is(err, wsaConnRefused):
+			return "connection_refused"
+		}
 	}
 	for _, item := range []struct {
 		err  error

@@ -18,6 +18,8 @@ type TunnelEvent struct {
 	Event        string
 	Attempt      uint64
 	Work         uint64
+	WorkFailures int
+	Transition   uint64
 	Retry        int
 	Stage        string
 	Reason       string
