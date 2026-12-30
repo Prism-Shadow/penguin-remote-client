@@ -22,6 +22,7 @@ import (
 type fakeRuntime struct {
 	closed    atomic.Bool
 	connected atomic.Bool
+	health    atomic.Pointer[frpclient.ConnectionStatus]
 	exit      chan error
 }
 
@@ -33,9 +34,18 @@ func (f *fakeRuntime) Run(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
-func (f *fakeRuntime) Close()               { f.closed.Store(true) }
-func (f *fakeRuntime) DataRoot() string     { return "test-root" }
-func (f *fakeRuntime) ProxyConnected() bool { return f.connected.Load() }
+func (f *fakeRuntime) Close()           { f.closed.Store(true) }
+func (f *fakeRuntime) DataRoot() string { return "test-root" }
+func (f *fakeRuntime) ConnectionSnapshot() frpclient.ConnectionStatus {
+	if s := f.health.Load(); s != nil {
+		return *s
+	}
+	s := frpclient.ConnectionStatus{DataPlaneStatus: "unknown"}
+	if f.connected.Load() {
+		s.Phase = "connected"
+	}
+	return s
+}
 
 type fakeRuntimeFactory struct {
 	mu  sync.Mutex
@@ -250,13 +260,52 @@ func TestRuntimeReconnectNeverAcquires(t *testing.T) {
 		t.Fatal("reconnect acquired slot")
 	}
 }
+
+func TestWorkHealthStatusKeepsControlAndIntent(t *testing.T) {
+	_, f, stub, server := fixture(t)
+	assertHealth := func(status map[string]any, want string, failures float64) {
+		t.Helper()
+		if status["dataPlaneStatus"] != want || status["consecutiveWorkFailures"] != failures {
+			t.Fatalf("health = %v/%v", status["dataPlaneStatus"], status["consecutiveWorkFailures"])
+		}
+	}
+	assertHealth(fetchStatus(t, server), "unknown", 0)
+	post(t, server, "/api/tunnel/start", "{}")
+	eventually(t, func() bool { return f.latest() != nil })
+	rt := f.latest()
+	rt.connected.Store(true)
+	eventually(t, func() bool { return fetchStatus(t, server)["connectionStatus"] == "connected" })
+	before := fetchStatus(t, server)
+	assertHealth(before, "unknown", 0)
+	for _, health := range []frpclient.ConnectionStatus{
+		{Phase: "connected", DataPlaneStatus: "degraded", ConsecutiveWorkFailures: 3},
+		{Phase: "connected", DataPlaneStatus: "healthy"},
+		{Phase: "connected", DataPlaneStatus: "degraded", ConsecutiveWorkFailures: 4},
+	} {
+		rt.health.Store(&health)
+		s := fetchStatus(t, server)
+		assertHealth(s, health.DataPlaneStatus, float64(health.ConsecutiveWorkFailures))
+		for _, field := range []string{"desired", "leaseState", "tunnelReady", "authStatus", "runnerStatus", "connectionStatus", "lastError"} {
+			if s[field] != before[field] {
+				t.Fatalf("work health changed %s", field)
+			}
+		}
+	}
+	if stub.count() != 1 || rt.closed.Load() {
+		t.Fatal("status check restarted runtime or reacquired a slot")
+	}
+	post(t, server, "/api/tunnel/stop", "{}")
+	assertHealth(fetchStatus(t, server), "unknown", 0)
+}
+
 func TestExplicitTakeoverStopsAutomaticReconnect(t *testing.T) {
 	_, f, stub, s := fixture(t)
 	post(t, s, "/api/tunnel/start", "{}")
 	eventually(t, func() bool { return f.latest() != nil })
+	f.latest().health.Store(&frpclient.ConnectionStatus{Phase: "connected", DataPlaneStatus: "degraded", ConsecutiveWorkFailures: 3})
 	f.latest().exit <- &frpclient.ProtocolDenial{Code: "grant_superseded"}
 	eventually(t, func() bool { return fetchStatus(t, s)["runnerStatus"] == "grant_superseded" })
-	if fetchStatus(t, s)["desired"] != false {
+	if status := fetchStatus(t, s); status["desired"] != false || status["dataPlaneStatus"] != "unknown" || status["consecutiveWorkFailures"] != float64(0) {
 		t.Fatal("takeover intent still on")
 	}
 	post(t, s, "/api/wake", "{}")

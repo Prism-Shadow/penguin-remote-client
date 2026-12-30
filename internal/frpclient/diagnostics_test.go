@@ -241,16 +241,25 @@ func TestLifecycleDiagnosticLevelsAndTerminalDenials(t *testing.T) {
 			r.observe(client.TunnelEvent{Event: event, Attempt: 2})
 		}
 		r.observe(client.TunnelEvent{Event: "control_closed", Attempt: 2})
+		r.observe(client.TunnelEvent{Event: "data_plane_degraded", Attempt: 2, Work: 5, Stage: "tls", Reason: "timeout", WorkFailures: 3, Transition: 1})
+		r.observe(client.TunnelEvent{Event: "data_plane_recovered", Attempt: 2, Work: 6, Duration: 4 * time.Second, WorkFailures: 3, Transition: 2})
 		for _, code := range []string{"device_revoked", "subscription_expired", "grant_superseded"} {
-			ctx, cancel := context.WithCancel(t.Context())
-			runner := &Runner{cancel: cancel, denial: make(chan *ProtocolDenial, 1)}
-			runner.protocolError("NewProxy", "penguin_remote:"+code+":stop")
-			if ctx.Err() == nil || len(runner.denial) != 1 {
-				t.Fatal("terminal denial did not stop control")
+			for _, op := range []string{"NewProxy", "NewWorkConn"} {
+				ctx, cancel := context.WithCancel(t.Context())
+				runner := &Runner{cancel: cancel, denial: make(chan *ProtocolDenial, 1)}
+				runner.protocolError(op, "penguin_remote:"+code+":stop")
+				if ctx.Err() == nil || len(runner.denial) != 1 {
+					t.Fatal("terminal denial did not stop control")
+				}
+				cancel()
 			}
-			cancel()
 		}
 		finish()
+		for _, value := range []string{"data_plane_degraded", "data_plane_recovered", `"consecutiveWorkFailures":3`, `"durationMs":4000`, `"dataPlaneSequence":1`, `"dataPlaneSequence":2`} {
+			if !strings.Contains(out.String(), value) {
+				t.Fatalf("missing diagnostic %s", value)
+			}
+		}
 		if strings.Contains(out.String(), "heartbeat_write_completed") != verbose || strings.Contains(out.String(), "work_ready") != verbose || !strings.Contains(out.String(), "control_closed") {
 			t.Fatalf("incorrect diagnostic level: %s", out.String())
 		}

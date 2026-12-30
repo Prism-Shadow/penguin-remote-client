@@ -63,6 +63,19 @@ Changes are restricted to:
   deadlines. Only the private authenticated loopback bridge receives the
   process-local correlation header. The FRP wire format is unchanged.
 - client/proxy/proxy_wrapper.go: read the running phase under the wrapper lock.
+- client/work_health.go, client/control.go, client/service.go and client/proxy:
+  track work setup independently per control. Three transport failures in
+  30 seconds degrade the data plane. Only a running proxy accepting an
+  assignment clears it. Pool retirement, denials, cancellation and stream
+  closure do not count. This does not change retry or heartbeat behavior.
+  Handoff invalidates all earlier in-flight dials, including newer dials
+  than the pooled socket. Transition events carry a per-control sequence
+  and drain in order outside the health lock. At most 32 transitions wait
+  on a slow observer, with the oldest pending entry dropped on overflow.
+  client/work_health_test.go covers the window, ordering and ownership.
+- client/connector.go and client/tcp_dial.go distinguish local configuration,
+  proxy TCP dial, SOCKS5 or CONNECT negotiation and transport write failures.
+  pkg/util/diagnostics recognizes Winsock reset and refusal codes.
 - client/recovery_test.go: exercise heartbeat, registration, retry, transport
   deadlines and cancellation with virtual time and loopback fixtures.
 - pkg/config/v1/client.go: no implicit http_proxy fallback. The application

@@ -301,6 +301,37 @@ describe("client action notifications", () => {
     expect(ui.messages()).toEqual([]);
   });
 
+  it.each(["zh", "en"])("ends manual start feedback on a degraded first poll in %s", async language => {
+    const ui = renderer("system", language);
+    ui.render();
+    const degraded = {...status, desired: true, runnerStatus: "running", connectionStatus: "connected", dataPlaneStatus: "degraded"};
+    ui.context.fetch = vi.fn(async (path: string) => ui.respond(path === "/api/status" ? degraded : {status: "confirming"}));
+    const toggle = ui.element("remoteToggle");
+    toggle.checked = true;
+    await toggle.onchange({target: toggle});
+    expect(ui.messages()).toEqual([]);
+    expect(toggle.checked).toBe(true);
+    expect(toggle.disabled).toBe(false);
+    expect(ui.element("lastError").classes.has("visible")).toBe(true);
+    ui.render(degraded);
+    vi.advanceTimersByTime(10000);
+    expect(ui.messages()).toEqual([]);
+    ui.render({...degraded, dataPlaneStatus: "healthy"});
+    expect(ui.messages()).toEqual([]);
+    expect(ui.element("lastError").classes.has("visible")).toBe(false);
+  });
+
+  it("keeps a real start error when the first poll also shows degraded work", async () => {
+    const ui = renderer();
+    ui.response({...status, desired: true, runnerStatus: "running", connectionStatus: "connected",
+      dataPlaneStatus: "degraded", lastError: "harness_authorization_failed"});
+    const toggle = ui.element("remoteToggle");
+    toggle.checked = true;
+    await toggle.onchange({target: toggle});
+    expect(ui.toasts()[0]!.dataset.kind).toBe("error");
+    expect(ui.element("lastError").textContent).toContain("请重启 Harness");
+  });
+
   it("reports stop errors without a false success and does not confuse a stale connected state with stopping", async () => {
     const ui = renderer();
     ui.render({desired: true, runnerStatus: "running", connectionStatus: "connected"});

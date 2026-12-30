@@ -58,9 +58,10 @@ func (r *Runner) protocolError(op, code string) {
 }
 
 func (r *Runner) ConnectionPhase() string {
-	if r.ProxyConnected() {
-		return "connected"
-	}
+	return r.ConnectionSnapshot().Phase
+}
+
+func (r *Runner) disconnectedPhase() string {
 	r.cancelMu.Lock()
 	defer r.cancelMu.Unlock()
 	if r.protocolStatus == "proxy_wait" {

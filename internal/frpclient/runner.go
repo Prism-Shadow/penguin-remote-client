@@ -102,11 +102,31 @@ func NewRunnerForBackend(cfg remote.Config, backend remote.LocalBackend) (*Runne
 // ProxyConnected reports the proxy's registration state, not merely whether
 // the frp service is alive and trying to reconnect.
 func (r *Runner) ProxyConnected() bool {
-	if r == nil || r.service == nil {
-		return false
+	return r.ConnectionSnapshot().Phase == "connected"
+}
+
+type ConnectionStatus struct {
+	Phase                   string
+	DataPlaneStatus         string
+	ConsecutiveWorkFailures int
+}
+
+func (r *Runner) ConnectionSnapshot() ConnectionStatus {
+	snapshot := ConnectionStatus{DataPlaneStatus: "unknown"}
+	if r == nil {
+		return snapshot
 	}
-	status, ok := r.service.StatusExporter().GetProxyStatus(r.proxyName)
-	return ok && status != nil && status.Phase == proxy.ProxyPhaseRunning
+	if r.service != nil {
+		status, ok, health := r.service.ProxyHealth(r.proxyName)
+		snapshot.DataPlaneStatus = health.Status
+		snapshot.ConsecutiveWorkFailures = health.ConsecutiveWorkFailures
+		if ok && status != nil && status.Phase == proxy.ProxyPhaseRunning {
+			snapshot.Phase = "connected"
+			return snapshot
+		}
+	}
+	snapshot.Phase = r.disconnectedPhase()
+	return snapshot
 }
 
 func (r *Runner) Run(ctx context.Context) error {

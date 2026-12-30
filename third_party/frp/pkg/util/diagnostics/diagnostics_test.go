@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -134,6 +135,13 @@ func TestDiagnosticsOffLeavesConnectionUnchanged(t *testing.T) {
 }
 
 func TestDiagnosticErrorClassesNeverExposeRawDetails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		for code, want := range map[syscall.Errno]string{10054: "connection_reset", 10061: "connection_refused"} {
+			if got := Reason(&net.OpError{Op: "dial", Err: code}); got != want {
+				t.Fatalf("Winsock code %d classified as %s", code, got)
+			}
+		}
+	}
 	for _, test := range []struct {
 		err      error
 		expected string

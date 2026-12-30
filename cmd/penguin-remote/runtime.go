@@ -23,7 +23,7 @@ type tunnelRuntime interface {
 	Run(ctx context.Context) error
 	Close()
 	DataRoot() string
-	ProxyConnected() bool
+	ConnectionSnapshot() frpclient.ConnectionStatus
 }
 
 type clientRuntime struct {
@@ -149,8 +149,8 @@ func (r *clientRuntime) DataRoot() string {
 	return r.dataRoot
 }
 
-func (r *clientRuntime) ProxyConnected() bool {
-	return r != nil && r.runner != nil && r.runner.ProxyConnected()
+func (r *clientRuntime) ConnectionSnapshot() frpclient.ConnectionStatus {
+	return r.runner.ConnectionSnapshot()
 }
 
 func (r *clientRuntime) Close() {
@@ -164,5 +164,3 @@ func (r *clientRuntime) Close() {
 		_ = r.proxy.Close(ctx)
 	})
 }
-
-func (r *clientRuntime) ConnectionPhase() string { return r.runner.ConnectionPhase() }

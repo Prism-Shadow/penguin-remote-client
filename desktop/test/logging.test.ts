@@ -53,6 +53,17 @@ it("reassembles structured diagnostics and discards raw native output", () => {
   expect(output[1]).toContain("session_retry_completed");
 });
 
+it("keeps only structured work health transitions and their safe fields", () => {
+  const output: string[] = [];
+  const consume = nativeLogLines(line => output.push(line));
+  for (const event of ["data_plane_degraded", "data_plane_recovered"]) {
+    const safe = { component: "frpc_control", event, attempt: 1, work: 7, consecutiveWorkFailures: 3, dataPlaneSequence: 2,
+      ...(event === "data_plane_degraded" ? { stage: "proxy_dial", reason: "timeout" } : { durationMs: 2200 }) };
+    consume(JSON.stringify({ ...safe, address: "private", token: "private", cookie: "private", body: "private" }) + "\n");
+    expect(JSON.parse(output.at(-1)!)).toEqual(safe);
+  }
+});
+
 it("bounds a stalled desktop writer, reports drops and survives failed appends", async () => {
   const output: string[] = [];
   let release!: () => void;

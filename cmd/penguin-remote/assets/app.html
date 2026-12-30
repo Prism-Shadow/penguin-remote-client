@@ -44,6 +44,7 @@
     .account-state { display: flex; align-items: center; gap: 7px; margin: 8px 0 0 54px; color: var(--text-muted); font-size: 12px; line-height: 18px; }
     .state-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: #9ca3af; }
     .state-dot.online { background: var(--success); }
+    .state-dot.degraded { background: var(--warning); }
     .service-line { display: flex; align-items: center; gap: 8px; margin: 6px 0 0 54px; color: var(--text-muted); font-size: 12px; line-height: 18px; }
     .service-line .state-dot { background: currentColor; }
     .service-line.active { color: var(--success); }
@@ -112,6 +113,7 @@
     .switch-track { position: absolute; inset: 0; border: 1px solid #9ca3af; border-radius: 999px; background: #d1d5db; cursor: pointer; transition: background-color .16s ease, border-color .16s ease; }
     .switch-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 2px rgba(0,0,0,.18); transition: transform .16s ease; }
     .switch input:checked + .switch-track { border-color: var(--success); background: var(--success); }
+    .switch input.degraded:checked + .switch-track { border-color: var(--warning); background: var(--warning); }
     .switch input:checked + .switch-track::after { transform: translateX(16px); }
     .switch input:focus-visible + .switch-track { outline: 2px solid var(--focus); outline-offset: 2px; }
     .switch input:disabled + .switch-track { cursor: not-allowed; opacity: .45; }
@@ -427,6 +429,8 @@
     "confirming": "正在确认",
     "connecting": "正在连接",
     "connected": "已连接",
+    "connectionUnstable": "连接不稳定",
+    "unstableNotice": "远程访问暂时异常，正在尝试恢复。",
     "proxy_wait": "正在接管",
     "reconnecting": "正在重连",
     "stopped": "已停止",
@@ -635,6 +639,8 @@
     "confirming": "Confirming",
     "connecting": "Connecting",
     "connected": "Connected",
+    "connectionUnstable": "Unstable connection",
+    "unstableNotice": "Remote access is temporarily disrupted. Trying to restore access.",
     "proxy_wait": "Taking over",
     "reconnecting": "Reconnecting",
     "stopped": "Stopped",
@@ -1192,6 +1198,8 @@ function render(s) {
   const running = s.runnerStatus === 'running';
   const recovering = s.runnerStatus === 'recovering';
   const connected = running && s.connectionStatus === 'connected';
+  const degraded = connected && s.dataPlaneStatus === 'degraded';
+  const label = degraded ? t('connectionUnstable') : connectionLabel(s);
   const subscription = subscriptionState(s);
   const subscriptionActive = subscription.status === 'active';
   const harnesses = s.harnesses || [];
@@ -1222,12 +1230,13 @@ function render(s) {
   document.getElementById('slotLine').hidden = slot === '';
   document.getElementById('slotStatus').textContent = slot;
 
-  document.getElementById('serviceState').textContent = connectionLabel(s);
-  document.getElementById('serviceDot').classList.toggle('online', connected);
-  document.getElementById('runnerMetric').textContent = connectionLabel(s);
+  document.getElementById('serviceState').textContent = label;
+  document.getElementById('serviceDot').classList.toggle('online', connected && !degraded);
+  document.getElementById('serviceDot').classList.toggle('degraded', degraded);
+  document.getElementById('runnerMetric').textContent = label;
   const harnessAuth = s.authStatus === 'ready' && s.harnessLoginMode === 'automatic' ? t('harnessLoginAutomatic') : authLabel(s.authStatus);
   document.getElementById('authStatus').textContent = harnessAuth;
-  document.getElementById('runnerStatus').textContent = connectionLabel(s);
+  document.getElementById('runnerStatus').textContent = label;
   document.getElementById('authDiagnostic').textContent = harnessAuth;
 
   document.getElementById('harnessMetric').textContent = t(s.harnessFound ? 'harnessFound' : 'harnessNotFound');
@@ -1252,17 +1261,19 @@ function render(s) {
   reconnect.disabled = actionPending || s.cancelPending || !s.harnessFound;
   const canStart = loggedIn;
   toggle.checked = Boolean(s.desired);
+  toggle.classList.toggle('degraded', degraded);
   toggle.disabled = actionPending || grantDenied || (!s.desired && (!loggedIn || !s.harnessFound));
-  document.getElementById('switchLabel').textContent = s.desired ? connectionLabel(s) : t(canStart?'switchStopped':'unavailable');
+  document.getElementById('switchLabel').textContent = s.desired ? label : t(canStart?'switchStopped':'unavailable');
   document.getElementById('retryCancellation').hidden = !s.cancelPending;
 
   const error = document.getElementById('lastError');
   const retryWarning = String(s.lastError || '').startsWith('Remote slot lease renewal failed, retrying in ');
-  const connectionNotice = running && !connected && (!s.lastError || retryWarning);
+  const connectionNotice = (running && !connected && (!s.lastError || retryWarning)) || (degraded && !s.lastError);
   const waitingForHarness = Boolean(s.desired) && s.lastError === 'harness_unavailable';
   const waitingForGrant = s.runnerStatus === 'restoring_grant';
   const waitingForCleanup = Boolean(s.cancelPending) && s.lastError === 'cancel_pending';
-  error.textContent = recovering ? t('recoveringNotice') : connectionNotice ? t(s.connectionStatus === 'reconnecting' ? 'reconnectingNotice' : 'connectingNotice') : friendlyError(s.lastError);
+  const noticeKey = degraded ? 'unstableNotice' : s.connectionStatus === 'reconnecting' ? 'reconnectingNotice' : 'connectingNotice';
+  error.textContent = recovering ? t('recoveringNotice') : connectionNotice ? t(noticeKey) : friendlyError(s.lastError);
   if (grantDenied && s.cancelPending) {
     error.textContent = friendlyError(s.runnerStatus) + ' ' + error.textContent;
   }
@@ -1273,6 +1284,8 @@ function render(s) {
     if (s.lastError && !waitingForCleanup) {
       connectionFeedback = null;
       notify(desired ? 'remoteStartFailedToast' : 'remoteStopFailedToast', 'error', {message: actionErrorDetail(s.lastError)}, id);
+    } else if (desired && degraded) {
+      dismissToast(id);
     } else if ((desired && connected) || (!desired && !s.desired)) {
       connectionFeedback = null;
       notify(desired ? 'remoteConnectedToast' : 'remoteStoppedToast', 'success', {}, id);

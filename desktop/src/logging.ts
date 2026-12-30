@@ -41,6 +41,7 @@ export function desktopLogSink(append: (message: string) => Promise<void>) {
 
 const fields = new Set([
   "attempt", "work", "connection", "retry", "durationMs", "pongAgeMs", "pingScheduledAgeMs", "pingWrittenAgeMs",
+  "consecutiveWorkFailures", "dataPlaneSequence",
   "droppedEvents", "sequence", "heartbeatIntervalSeconds", "heartbeatTimeoutSeconds", "muxKeepaliveSeconds",
   "tcpMux", "retryable", "bytesRead", "bytesWritten", "readIdleMs", "writeIdleMs",
 ]);
@@ -55,9 +56,10 @@ const nativeEvents = new Set([
   "heartbeat_rejected", "heartbeat_auth_failed", "application_heartbeat_timeout",
   "retry_scheduled", "retry_wait_completed", "recovery_completed", "stage_completed",
   "work_requested", "work_dial_started", "work_ready", "work_established", "work_closed", "work_failed",
+  "data_plane_degraded", "data_plane_recovered",
 ]);
 const stages = new Set([
-  "dial", "open", "tls", "proxy", "proxy_tls", "login", "login_read", "login_write",
+  "dial", "open", "tls", "proxy_dial", "proxy", "proxy_tls", "config", "login", "login_read", "login_write",
   "registration", "auth", "deadline", "start", "write", "rejected", "local", "transport",
 ]);
 

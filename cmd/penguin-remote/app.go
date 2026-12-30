@@ -276,13 +276,11 @@ func (a *appServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		leaseExpiresAt = subscription.LeaseExpiresAt.UTC().Format(time.RFC3339)
 	}
 	connectionStatus := "idle"
+	dataPlaneStatus, workFailures := "unknown", 0
 	if a.tunnel != nil {
-		phase := ""
-		if runtime, ok := a.tunnel.runtime.(interface{ ConnectionPhase() string }); ok {
-			phase = runtime.ConnectionPhase()
-		} else if a.tunnel.runtime.ProxyConnected() {
-			phase = "connected"
-		}
+		snapshot := a.tunnel.runtime.ConnectionSnapshot()
+		phase := snapshot.Phase
+		dataPlaneStatus, workFailures = snapshot.DataPlaneStatus, snapshot.ConsecutiveWorkFailures
 		if phase == "connected" {
 			a.tunnel.everConnected = true
 			connectionStatus = "connected"
@@ -346,6 +344,9 @@ func (a *appServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"harnessLoginMode":     harnessLoginMode,
 		"lastError":            lastError,
 		"cancelPending":        cancelPending,
+
+		"dataPlaneStatus":         dataPlaneStatus,
+		"consecutiveWorkFailures": workFailures,
 	})
 }
 
