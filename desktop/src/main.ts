@@ -169,7 +169,9 @@ function createWindow(origin: string): void {
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, iconName)
     : path.join(app.getAppPath(), "build", iconName);
-  const theme = readTheme(configPathForService(app.getPath("userData"), buildConfig().penguinGoUrl));
+  const configPath = configPathForService(app.getPath("userData"), buildConfig().penguinGoUrl);
+  const theme = readTheme(configPath);
+  nativeTheme.themeSource = theme;
   mainWindow = new BrowserWindow({
     width: 920,
     height: 680,
@@ -186,6 +188,15 @@ function createWindow(origin: string): void {
     },
   });
 
+  // The embedded client writes ui-theme before acknowledging a theme change.
+  const themeURL = new URL("/api/preferences/theme", origin).href;
+  const { webRequest } = mainWindow.webContents.session;
+  webRequest.onCompleted({ urls: [themeURL] }, ({ url, method, statusCode }) => {
+    if (url === themeURL && method === "POST" && statusCode === 200) {
+      nativeTheme.themeSource = readTheme(configPath);
+    }
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     openExternal(url);
     return { action: "deny" };
@@ -197,6 +208,7 @@ function createWindow(origin: string): void {
   });
   mainWindow.once("ready-to-show", () => mainWindow?.show());
   mainWindow.on("closed", () => {
+    webRequest.onCompleted(null);
     mainWindow = null;
   });
   void mainWindow.loadURL(origin);
