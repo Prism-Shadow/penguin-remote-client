@@ -1,12 +1,12 @@
 {
   "schemaVersion": 2,
-  "tag": "android-v0.1.3",
-  "versionName": "0.1.3",
-  "versionCode": 4,
-  "sourceCommit": "a6b41cb4886fdf34c2f981575f4515a6c9d8e63e",
-  "apkFile": "penguin-remote-android-0.1.3.apk",
-  "apkUrl": "https://download.qying.site/releases/android/android-v0.1.3/penguin-remote-android-0.1.3.apk",
-  "githubApkUrl": "https://github.com/Prism-Shadow/penguin-remote-client/releases/download/android-v0.1.3/penguin-remote-android-0.1.3.apk",
-  "size": 3371372,
-  "sha256": "c06311f36516be19b56edd8e7b8eb0eda113c1ce47eddee2b4e9c42cd3cd1c80"
+  "tag": "android-v0.1.4",
+  "versionName": "0.1.4",
+  "versionCode": 5,
+  "sourceCommit": "1ec1d5c5ea738a77cddc90786dcf1969cd969cf8",
+  "apkFile": "penguin-remote-android-0.1.4.apk",
+  "apkUrl": "https://download.qying.site/releases/android/android-v0.1.4/penguin-remote-android-0.1.4.apk",
+  "githubApkUrl": "https://github.com/Prism-Shadow/penguin-remote-client/releases/download/android-v0.1.4/penguin-remote-android-0.1.4.apk",
+  "size": 3391852,
+  "sha256": "423cfde2afd1de99cca32a8b6a7343da275ae07eca3e138fde2dcafcada4851a"
 }
