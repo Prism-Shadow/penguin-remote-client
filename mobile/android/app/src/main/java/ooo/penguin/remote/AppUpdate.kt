@@ -4,6 +4,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.URL
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
@@ -15,7 +16,7 @@ internal fun withinInterval(now: Long, previous: Long, interval: Long) =
     previous > 0 && now - previous in 0 until interval
 
 private const val OSS = "https://download.qying.site/releases/android"
-private const val REPO = "Prism-Shadow/penguin-remote-client"
+internal const val REPO = "Prism-Shadow/penguin-remote-client"
 private const val MAX_MANIFEST = 16384
 
 internal data class AppUpdate(val version: String, val code: Long, val size: Long, val digest: String) {
@@ -45,73 +46,97 @@ internal data class AppUpdate(val version: String, val code: Long, val size: Lon
     }
 
     fun copyVerified(input: InputStream, file: File, progress: (Int) -> Unit) {
-        val hash = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(32 * 1024)
-        var total = 0L
-        var percent = -1
         file.outputStream().use { output ->
-            while (true) {
-                if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                val count = input.read(buffer)
-                if (count == -1) break
-                total += count
-                require(total <= size)
-                hash.update(buffer, 0, count)
-                output.write(buffer, 0, count)
-                val value = (total * 100 / size).toInt()
-                if (value != percent) {
-                    percent = value
-                    progress(value)
-                }
-            }
+            copyVerified(input, output, size, digest, progress)
         }
-        require(total == size && hash.digest().joinToString("") { "%02x".format(it) } == digest)
     }
+}
+
+internal fun copyVerified(input: InputStream, output: OutputStream?, size: Long, digest: String, progress: (Int) -> Unit) {
+    val hash = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(32 * 1024)
+    var total = 0L
+    var percent = -1
+    while (true) {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+        val count = input.read(buffer)
+        if (count == -1) break
+        total += count
+        require(total <= size)
+        hash.update(buffer, 0, count)
+        output?.write(buffer, 0, count)
+        val value = (total * 100 / size).toInt()
+        if (value != percent) {
+            percent = value
+            progress(value)
+        }
+    }
+    require(total == size && hash.digest().joinToString("") { "%02x".format(it) } == digest)
 }
 
 internal object UpdateNetwork {
     fun latest(): AppUpdate = withMirror(
         listOf("$OSS/latest.json", "https://raw.githubusercontent.com/$REPO/android-latest/latest.json")
     ) { url ->
-        fetch(url, 5000) { input ->
-            val buffer = ByteArray(MAX_MANIFEST + 1)
-            var offset = 0
-            while (offset < buffer.size) {
-                val count = input.read(buffer, offset, buffer.size - offset)
-                if (count == -1) break
-                offset += count
-            }
-            require(offset <= MAX_MANIFEST)
-            AppUpdate.parse(String(buffer, 0, offset, Charsets.UTF_8))
+        AppUpdate.parse(readText(url, MAX_MANIFEST))
+    }
+
+    fun readText(url: String, limit: Int, stage: ProbeStage? = null): String = fetch(url, 5000, stage) { input ->
+        val buffer = ByteArray(limit + 1)
+        var offset = 0
+        while (offset < buffer.size) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val count = input.read(buffer, offset, buffer.size - offset)
+            if (count == -1) break
+            offset += count
+        }
+        require(offset <= limit)
+        String(buffer, 0, offset, Charsets.UTF_8)
+    }
+
+    fun probe(url: String, size: Long, digest: String, timeout: Int, stage: ProbeStage) {
+        fetch(url, timeout, stage) { input ->
+            copyVerified(input, null, size, digest) {}
         }
     }
 
     fun download(update: AppUpdate, file: File, progress: (Int) -> Unit) {
-        withMirror(update.urls) { url ->
+        val urls = if (UpdateSources().preferGitHub()) update.urls.reversed() else update.urls
+        withMirror(urls) { url ->
+            progress(0)
             fetch(url, 15000) { input -> update.copyVerified(input, file, progress) }
         }
     }
 
     private fun <T> withMirror(urls: List<String>, action: (String) -> T): T = try {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
         action(urls.first())
     } catch (e: Exception) {
         if (e is InterruptedException || Thread.currentThread().isInterrupted) throw e
         action(urls.last())
     }
 
-    private fun <T> fetch(url: String, timeout: Int, read: (InputStream) -> T): T {
+    private fun <T> fetch(url: String, timeout: Int, stage: ProbeStage? = null, read: (InputStream) -> T): T {
         var target = URL(url)
         // GitHub release links redirect to short-lived asset URLs. Never follow arbitrary redirects.
         repeat(2) {
-            val connection = target.openConnection() as HttpsURLConnection
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            val connection = stage?.open(target) ?: (target.openConnection() as HttpsURLConnection)
             try {
                 connection.instanceFollowRedirects = false
                 connection.useCaches = false
-                connection.connectTimeout = 5000
-                connection.readTimeout = timeout
+                val remaining = stage?.remainingMillis() ?: timeout
+                connection.connectTimeout = minOf(5000, remaining)
+                connection.readTimeout = minOf(timeout, remaining)
                 connection.setRequestProperty("Accept-Encoding", "identity")
-                when (connection.responseCode) {
-                    200 -> return connection.inputStream.use(read)
+                val status = connection.responseCode
+                stage?.remainingMillis()
+                when (status) {
+                    200 -> {
+                        val encoding = connection.contentEncoding
+                        require(encoding == null || encoding.equals("identity", ignoreCase = true))
+                        return connection.inputStream.use(read)
+                    }
                     301, 302, 303, 307, 308 -> {
                         require(target.host == "github.com")
                         target = URL(connection.getHeaderField("Location"))
@@ -121,7 +146,7 @@ internal object UpdateNetwork {
                     else -> throw IOException("Update request failed")
                 }
             } finally {
-                connection.disconnect()
+                if (stage == null) connection.disconnect() else stage.release(connection)
             }
         }
         throw IOException("Too many redirects")
